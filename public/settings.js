@@ -82,7 +82,7 @@ export function setupVoiceSettings(closeSidebar, isCalling) {
     }
     $('voice-reference').value = state.references.some(item => item.id === selected) ? selected : '';
   }
-  const reload = () => run('アプリの設定を読み込んでいます。サーバーの起動時は1〜2分ほどかかります…', async () => {
+  const reload = () => run('音声サーバーに接続して設定を読み込んでいます…', async () => {
     state = await api('/settings'); references(); fill(state.options, state.reference_id); message('アプリに保存された設定を読み込みました。');
   });
   function stopPreview() {

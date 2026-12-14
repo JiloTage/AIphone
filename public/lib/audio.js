@@ -59,7 +59,12 @@ export class CallAudio {
     const source = this.context.createBufferSource();
     source.buffer = buffer;
     source.connect(this.context.destination);
-    this.nextTime = Math.max(this.context.currentTime + .035, this.nextTime);
+    // Prime idle playback once. Keep contiguous chunks back-to-back and
+    // resume small underruns immediately without adding another delay.
+    const lead = .06;
+    const now = this.context.currentTime;
+    this.nextTime = !this.nextTime || now - this.nextTime > lead
+      ? now + lead : Math.max(now, this.nextTime);
     source.start(this.nextTime);
     this.nextTime += buffer.duration;
     this.sources.add(source);

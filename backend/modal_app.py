@@ -9,28 +9,42 @@ from pathlib import Path
 import modal
 
 ROOT = Path(__file__).resolve().parents[1] if modal.is_local() else Path("/app")
-SPEECH_REV = "03555100287c118b41d1b475044e5ab1e07baa8c"  # speech.cpp v0.10.1
+SPEECH_REV = "ae05cb178c3b4a5386a1049168b34d97f5168c7f"
 VOICE = json.loads((ROOT / "config/voice.json").read_text(encoding="utf-8"))
 APP_NAME = os.environ.get("MODAL_APP_NAME", "voice-chat-example")
 SECRET_NAME = os.environ.get("MODAL_SECRET_NAME", "voice-chat-secret-example")
 VOLUME_NAME = os.environ.get("MODAL_VOLUME_NAME", "voice-chat-data-example")
 
+
+def cpu_threads(cpuinfo: str) -> int:
+    """Size the speech worker pool. speech.cpp selects the kernels independently."""
+    for line in cpuinfo.splitlines():
+        name, _, values = line.partition(":")
+        if name.strip() == "flags":
+            if {"avx512f", "avx512bw", "avx512vl", "avx512_vnni"}.issubset(values.split()):
+                return 12
+            break
+    return 20
+
+
 image = (
-    modal.Image.from_registry("nvidia/cuda:12.8.1-devel-ubuntu24.04", add_python="3.11")
-    .apt_install("git", "cmake", "build-essential", "curl", "ca-certificates")
+    modal.Image.from_registry("ubuntu:24.04", add_python="3.11")
+    .apt_install("git", "patch", "cmake", "ninja-build", "g++", "curl", "ca-certificates")
     .pip_install("fastapi==0.162.4", "httpx==0.28.1")
     .run_commands(
-        "git clone https://github.com/nyosegawa/speech.cpp.git /opt/speech",
-        f"git -C /opt/speech checkout {SPEECH_REV}",
-        "git -C /opt/speech submodule update --init --recursive",
-        "cmake -S /opt/speech -B /opt/speech/build -DCMAKE_BUILD_TYPE=Release "
-        "-DGGML_CUDA=ON -DGGML_NATIVE=OFF -DCMAKE_CUDA_ARCHITECTURES=75",
-        "cmake --build /opt/speech/build --target speech -j 4",
+        "git init -q /opt/speech",
+        f"git -C /opt/speech fetch --depth=1 https://github.com/JiloTage/speech.cpp.git {SPEECH_REV}",
+        "git -C /opt/speech checkout -q FETCH_HEAD",
+        "git -C /opt/speech submodule update --init --depth=1 ggml",
+        "cmake -G Ninja -S /opt/speech -B /opt/speech/build -DCMAKE_BUILD_TYPE=Release "
+        "-DSPEECH_IRODORI_CPU=ON -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=OFF "
+        "-DGGML_AVX512=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON "
+        "-DGGML_F16C=ON -DGGML_BMI2=ON -DGGML_SSE42=ON",
+        "cmake --build /opt/speech/build --target speech-cli -j 4",
     )
-    .run_commands("cmake --build /opt/speech/build --target speech-cli -j 4")
-    .env({"SPEECH_MODEL_DIR": "/opt/models", "SPEECH_NO_UPDATE_CHECK": "1",
-          "MODAL_APP_NAME": APP_NAME, "MODAL_SECRET_NAME": SECRET_NAME, "MODAL_VOLUME_NAME": VOLUME_NAME})
-    .run_commands(f"/opt/speech/build/speech pull {VOICE['model']}", gpu="T4")
+    .env({"SPEECH_MODEL_DIR": "/opt/models", "SPEECH_NO_UPDATE_CHECK": "1", "SPEECH_IRODORI_CPU": "auto"})
+    .run_commands(f"/opt/speech/build/speech pull {VOICE['model']}")
+    .env({"MODAL_APP_NAME": APP_NAME, "MODAL_SECRET_NAME": SECRET_NAME, "MODAL_VOLUME_NAME": VOLUME_NAME})
     .add_local_dir(ROOT / "backend", "/app/backend", ignore=["__pycache__", "*.pyc"])
     .add_local_dir(ROOT / "config", "/app/config")
     .add_local_dir(ROOT / "prompts", "/app/prompts")
@@ -41,7 +55,7 @@ voice_data = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True, version
 
 
 @app.cls(
-    gpu="T4", cpu=(1, 4), memory=8192,
+    cpu=(6, 12), memory=8192,
     min_containers=0, max_containers=1, scaledown_window=30,
     timeout=86400,
     secrets=[modal.Secret.from_name(SECRET_NAME)],
@@ -55,13 +69,20 @@ class VoiceServer:
 
         self.voice = json.loads(Path("/app/config/voice.json").read_text(encoding="utf-8"))
         self.instructions = Path("/app/prompts/voice.txt").read_text(encoding="utf-8")
+        try:
+            cpuinfo = Path("/proc/cpuinfo").read_text(encoding="ascii", errors="replace")
+        except OSError:
+            cpuinfo = ""
+        threads = cpu_threads(cpuinfo)
         command = ["/opt/speech/build/speech", "serve", self.voice["model"],
-                   "--host", "127.0.0.1", "--port", "8080", "--device", "gpu", "--threads", "4"]
+                   "--host", "127.0.0.1", "--port", "8080", "--device", "cpu",
+                   "--threads", str(threads), "--no-warmup"]
         reference = Path("/app/backend/voices/reference.voice.gguf")
         # shortcut: voice=none can vary between sentences; supply a reference voice to fix the speaker.
         if reference.exists():
             command += ["--add-voice", f"reference={reference}"]
-        self.process = subprocess.Popen(command)
+        # The packed kernels have their own pool. Bound ggml's OpenMP team separately.
+        self.process = subprocess.Popen(command, env={**os.environ, "OMP_THREAD_LIMIT": "12"})
         deadline = time.monotonic() + 240
         with httpx.Client(base_url="http://127.0.0.1:8080", timeout=120) as client:
             while time.monotonic() < deadline:
@@ -72,16 +93,10 @@ class VoiceServer:
                         break
                 except httpx.HTTPError:
                     pass
-                time.sleep(0.5)
+                time.sleep(0.05)
             else:
                 self.process.terminate()
                 raise RuntimeError("speech.cpp startup timed out")
-            # Finish GPU initialization before the caller hears the connected sound.
-            options = {key: value for key, value in self.voice.items() if key != "model"}
-            response = client.post("/v1/audio/speech", json={
-                **options, "input": "もしもし。", "instructions": self.instructions.strip(), "response_format": "wav",
-            })
-            response.raise_for_status()
 
     @modal.exit()
     def stop(self):

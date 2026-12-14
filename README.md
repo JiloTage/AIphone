@@ -18,9 +18,11 @@
 | 画面・API | Cloudflare Workers |
 | 会話生成 | OpenAI `gpt-6-luna`（`reasoning.effort: none`） |
 | 音声認識 | OpenAI `gpt-live-transcribe`（`delay: minimal`） |
-| 音声合成 | Modal / T4、speech.cpp v0.10.1、Irodori-TTS v4.1 Small MF |
+| 音声合成 | Modal CPU、[speech.cpp の CPU 最適化版](https://github.com/JiloTage/speech.cpp/tree/realtime-irodori)、Irodori-TTS v5 Small MF（Q8_0） |
 
-AIの返答が完成したら全文をspeech.cppへ渡し、生成された音声をストリーム再生します。通話中はModalへのWebSocket接続を維持します。
+通話開始時に音声合成と音声認識のWebSocketを同時に開きます。Modalは接続を受けて起動し、speech.cppの準備と声の設定の読み込みが済むと通話を受け付けます。AIの返答が完成したら全文をspeech.cppへ渡し、生成された音声を順次再生します。通話中は同じ接続を使います。
+
+「はい。」のような短い相づちの後に長い文が続くときは、途中で音が途切れにくいよう、次の文の合成が進むまで冒頭の送信を少し待つことがあります。最初の音声データが480ミリ秒分以上ある場合は、先に240ミリ秒分を送ります。ブラウザーは再生開始時に60ミリ秒の余裕を取り、続きは直前の音声の終わりに合わせて再生します。
 
 読み上げ中の短い物音だけでは中断せず、文字起こしで最初の言葉を認識した時点で応答を止めます。空の文字起こしや認識失敗では再生を続けます。認識結果が届くまでは、利用者の声と読み上げが重なることがあります。
 
@@ -61,7 +63,7 @@ uv run python -c "import secrets; print(secrets.token_urlsafe(32))"
 npm run deploy:voice
 ```
 
-初回はspeech.cppのビルドとモデルの取得に時間がかかります。完了時に表示される `VoiceServer.web` のURLを、次の手順で使用します。
+初回はspeech.cppのビルドとモデルの取得に時間がかかります。`backend/modal_app.py` の `SPEECH_REV` で固定したコードとモデルをイメージに含めるため、通話のたびにダウンロードする必要はありません。完了時に表示される `VoiceServer.web` のURLを、次の手順で使用します。
 
 ### 3. Cloudflareの設定とデプロイ
 
@@ -85,13 +87,21 @@ npm run deploy
 
 設定と参照音声はModal Volumeに保存され、別のブラウザーや端末でも利用できます。「初期値に戻す」を押して保存すると、設定ファイルの初期値に戻ります。
 
+### v4.1から移行する場合
+
+同じVolume名を使うと保存済みの設定と参照音声を引き継げます。モデルの変更で読み方や声が変わるため、通話前に試聴してください。
+
+- v5の `instructions` は話し方の指示です。上限は256トークンで、長すぎる指示は自動で切り詰めません。声質をそろえるには参照音声を選びます。
+- 通話中は同じCPUを使います。コンテナーの再起動で演算方式が変わると、同じシードでも出力が変わることがあります。
+- `seconds` を指定すると発話全体の長さを決めてから話す速さを適用します。複数の文を自然につなぐには空欄にします。文間の長さはモデルが決めます。
+
 ## プロンプト・モデルの変更
 
 | 変更する内容 | ファイル | 反映するコマンド |
 | --- | --- | --- |
 | 会話の性格・口調・返答の長さ | `prompts/system.txt` | `npm run deploy` |
 | 文字起こしの文脈や固有名詞 | `prompts/transcription.txt` | `npm run deploy` |
-| 声質・読み方の初期指示 | `prompts/voice.txt` | `npm run deploy:voice` |
+| 話し方の初期指示 | `prompts/voice.txt` | `npm run deploy:voice` |
 | 会話・文字起こしモデル | `config/models.json` | `npm run deploy` |
 | 音声モデル・速度・シードの初期値 | `config/voice.json` | `npm run deploy:voice` |
 
@@ -115,7 +125,27 @@ node scripts/verify.mjs
 
 JavaScript・Pythonのテスト、Modalモジュールの読み込み、Cloudflareのdry-runビルドを実行します。
 
-固定の応答を返すテキスト会話用の開発サーバー：
+### 初音と再生の余裕を測る
+
+デプロイ済みのAIphoneのURLか、音声APIを設定して起動した開発サーバーのURLを指定します。
+
+```powershell
+node scripts/measure-voice.mjs http://127.0.0.1:8787
+```
+
+同じ接続で挨拶を2回、短い相づちに続く返答、単文、長文、相づちに続く長文を順に合成します。4ステップ、シード42、標準速度、参照音声なしで、話し方には手元の `prompts/voice.txt` を使います。保存設定は変更しません。Modalの利用料が発生します。マイク、音声認識、会話生成は使いません。
+
+| 出力 | 読み方 |
+| --- | --- |
+| `readyMs` / `connectToFirstMs` | 接続開始から準備完了までと、最初の音声データが届くまでのミリ秒数。起動時間を調べる場合は事前にModalでコンテナーが停止していることを確認します。 |
+| `firstMs` / `totalMs` | 各文の送信から初音の受信までと、完了通知までのミリ秒数 |
+| `seconds` / `rtfx` | 音声の秒数と、音声の秒数を通信込みの生成秒数で割った倍率。1を超えると全体では再生に追いつきます。 |
+| `minMarginMs` | 初音から即時再生すると仮定したときの最小の余裕。負の値は不足するミリ秒数で、一括受信時は `null` です。実際のスピーカーの音は測りません。 |
+| `sha256` | 受信したPCMのハッシュ。異なる演算方式では同じシードでも音声が変わることがあります。 |
+
+### テキスト会話だけを確認する
+
+次のコマンドで固定の応答を返すテキスト会話用の開発サーバーを起動します。
 
 ```powershell
 node tests/browser-server.mjs
@@ -127,13 +157,14 @@ node tests/browser-server.mjs
 
 - 認証はありません。アクセスできる人は有料APIを利用でき、共通の声の設定や参照音声を変更・再生・削除できます。
 - 通話音声と会話内容はOpenAIへ、読み上げる文章はModalへ送信されます。
-- ModalはT4を最大1コンテナー使用し、同時に届いた音声合成を順番に処理します。複数人で利用すると待ち時間が発生します。
+- ModalはCPUを6コア要求し、上限は12コア、メモリは8 GiBです。speech.cppはCPUの命令セットに応じて処理を選びます。AVX-512 VNNI対応機では合成に12スレッド、それ以外は20スレッドを使います。前処理に使うOpenMPは最大12スレッドです。
+- 待機用コンテナーは常設しません。最大1コンテナーで同時に届いた音声合成を順番に処理するため、停止後の初回や複数人の利用時には待ち時間が発生します。
 - 通話中とアイドル状態になってからの停止待機時間（設定値30秒）はModalのリソース費用がかかります。OpenAIのAPI利用料も別途発生します。
 - ページを閉じたり会話を切り替えたりすると通話を終了します。端末の画面ロックやネットワーク切断でも通話が中断する場合があります。
 
 ## 関連ドキュメント
 
-- [speech.cpp / Irodori-TTS](https://github.com/nyosegawa/speech.cpp/blob/v0.10.1/docs/models/irodori-tts.md)
-- [speech.cpp HTTPサーバー](https://github.com/nyosegawa/speech.cpp/blob/v0.10.1/docs/server.md)
+- [speech.cpp / Irodori-TTS](https://github.com/JiloTage/speech.cpp/blob/realtime-irodori/docs/models/irodori-tts.md)
+- [speech.cpp HTTPサーバー](https://github.com/JiloTage/speech.cpp/blob/realtime-irodori/docs/server.md)
 - [Modal](https://modal.com/docs)
 - [Cloudflare Workers](https://developers.cloudflare.com/workers/)

@@ -64,6 +64,68 @@ class VoiceTests(unittest.TestCase):
                 with client.websocket_connect("/ws") as ws:
                     ws.receive_json()
 
+    def test_direct_socket_checks_speech_before_ready(self):
+        async def unavailable(request):
+            self.assertEqual(request.url.path, "/health")
+            return httpx.Response(503)
+
+        api = create_app("test", VOICE, INSTRUCTIONS, httpx.MockTransport(unavailable))
+        with TestClient(api) as client, client.websocket_connect("/ws", headers={"Authorization": "Bearer test"}) as ws:
+            self.assertEqual(ws.receive_json()["type"], "error")
+            self.assertEqual(ws.receive()["type"], "websocket.close")
+
+    def test_only_a_large_opening_is_split_and_samples_stay_aligned(self):
+        for rate in (24000, 48000):
+            with self.subTest(rate=rate):
+                part = rate * 240 // 1000
+                first = b"\x01\x00" * part + b"\x02\x00" * part
+                rest = b"\x03\x00" * (part * 2 + 1)
+
+                class LargeStream(httpx.AsyncByteStream):
+                    async def __aiter__(self):
+                        yield first[:1]
+                        yield first[1:] + rest[:1]
+                        yield rest[1:]
+
+                async def handler(request):
+                    if request.url.path == "/health":
+                        return httpx.Response(200)
+                    return httpx.Response(200, headers={"x-sample-rate": str(rate)}, stream=LargeStream())
+
+                api = create_app("test", VOICE, INSTRUCTIONS, httpx.MockTransport(handler))
+                with TestClient(api) as client, client.websocket_connect("/ws", headers={"Authorization": "Bearer test"}) as ws:
+                    self.assertEqual(ws.receive_json()["type"], "ready")
+                    for i in range(2):
+                        ws.send_json({"type": "speak", "id": str(i), "text": "こんにちは。"})
+                        self.assertEqual(ws.receive_json()["sample_rate"], rate)
+                        self.assertEqual(ws.receive_bytes(), first[:part * 2])
+                        self.assertEqual(ws.receive_bytes(), first[part * 2:])
+                        self.assertEqual(ws.receive_bytes(), rest)
+                        self.assertEqual(ws.receive_json()["type"], "audio.done")
+
+    def test_style_error_does_not_leak_upstream_data_or_break_the_call(self):
+        async def upstream(request):
+            if request.url.path == "/health":
+                return httpx.Response(200)
+            if json.loads(request.content)["instructions"] == "あ" * 600:
+                return httpx.Response(400, json={"error": {"param": "instructions", "message": "private details",
+                                                            "code": "unsupported_value"}})
+            return httpx.Response(200, stream=PCMStream())
+
+        api = create_app("test", VOICE, INSTRUCTIONS, httpx.MockTransport(upstream))
+        with TestClient(api) as client, client.websocket_connect("/ws", headers={"Authorization": "Bearer test"}) as ws:
+            self.assertEqual(ws.receive_json()["type"], "ready")
+            ws.send_json({"type": "speak", "id": "bad", "text": "こんにちは。", "options": {"instructions": "あ" * 600}})
+            error = ws.receive_json()
+            self.assertEqual(error["id"], "bad")
+            self.assertEqual(error["type"], "error")
+            self.assertIn("話し方", error["message"])
+            self.assertNotIn("private", error["message"])
+            ws.send_json({"type": "speak", "id": "ok", "text": "もう一度。"})
+            self.assertEqual(ws.receive_json()["type"], "audio.start")
+            self.assertEqual(len(ws.receive_bytes() + ws.receive_bytes()), 6)
+            self.assertEqual(ws.receive_json(), {"type": "audio.done", "id": "ok"})
+
     def test_pcm_stream_and_heartbeat(self):
         with self.client as client, client.websocket_connect("/ws", headers={"Authorization": "Bearer internal-secret"}) as ws:
             self.assertEqual(ws.receive_json(), {"type": "ready"})

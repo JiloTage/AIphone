@@ -126,13 +126,16 @@ def create_app(token: str, voice: dict, instructions: str, transport=None, data_
         except OSError:
             return JSONResponse({"error": "保存データを読み書きできませんでした。時間をおいて読み直してください。"}, status_code=503)
 
+    async def check_speech():
+        result = await app.state.speech.get("/health")
+        result.raise_for_status()
+
     @app.get("/health")
     async def health(request: Request):
         if not authorized(request.headers):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
         try:
-            result = await app.state.speech.get("/health")
-            result.raise_for_status()
+            await check_speech()
             return {"status": "ready"}
         except httpx.HTTPError:
             return JSONResponse({"status": "unavailable"}, status_code=503)
@@ -143,6 +146,12 @@ def create_app(token: str, voice: dict, instructions: str, transport=None, data_
             await ws.close(code=1008)
             return
         await ws.accept()
+        try:
+            await check_speech()
+        except httpx.HTTPError:
+            await ws.send_json({"type": "error", "message": "音声サーバーの準備ができませんでした。時間をおいて再接続してください。"})
+            await ws.close(code=1011)
+            return
         queue = asyncio.Queue(maxsize=16)
         snapshot = settings.read()
         snapshot_recording = settings.recording(snapshot, snapshot["reference_id"]).read_bytes() if snapshot["reference_id"] else None
@@ -169,17 +178,35 @@ def create_app(token: str, voice: dict, instructions: str, transport=None, data_
                                     raise
                             payload["voice"] = name
                         async with app.state.speech.stream("POST", "/v1/audio/speech", json=payload) as response:
+                            if response.status_code == 400:
+                                # Never forward raw diagnostics (including input or paths) to the browser.
+                                await response.aread()
+                                detail = response.json()
+                                error = detail.get("error") if isinstance(detail, dict) else None
+                                if isinstance(error, dict) and error.get("param") == "instructions" and error.get("code") == "unsupported_value":
+                                    await ws.send_json({"type": "error", "id": item["id"],
+                                                        "message": "話し方の指示が長すぎます。声の設定で指示を短くしてください。"})
+                                    continue
                             response.raise_for_status()
                             rate = int(response.headers.get("x-sample-rate", "48000"))
                             if rate not in (24000, 48000):
                                 raise ValueError("Unexpected sample rate")
                             await ws.send_json({"type": "audio.start", "id": item["id"], "sample_rate": rate})
                             carry = b""
+                            # A WebSocket message is delivered only when complete. Let a
+                            # large opening start playing while its second half travels.
+                            opening_bytes = rate * 240 // 1000 * 2
+                            first = True
                             async for data in response.aiter_bytes():
                                 data = carry + data
                                 aligned = len(data) - len(data) % 2
                                 if aligned:
-                                    await ws.send_bytes(data[:aligned])
+                                    if first and aligned >= 2 * opening_bytes:
+                                        await ws.send_bytes(data[:opening_bytes])
+                                        await ws.send_bytes(data[opening_bytes:aligned])
+                                    else:
+                                        await ws.send_bytes(data[:aligned])
+                                    first = False
                                 carry = data[aligned:]
                             if carry:
                                 raise ValueError("Truncated PCM sample")

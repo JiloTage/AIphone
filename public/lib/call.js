@@ -59,13 +59,11 @@ export class VoiceCall {
     const attempt = new AbortController();
     const signal = AbortSignal.any([this.abort.signal, attempt.signal]);
     try {
-      await Promise.all([
-        (async () => {
-          const response = await fetch('/api/call/warm', { method: 'POST', signal: AbortSignal.any([signal, AbortSignal.timeout(180_000)]) });
-          if (!response.ok) throw new Error((await response.json()).error || '音声の準備に失敗しました。');
-          this.voice = await this.openSocket('/api/voice', 'voice', signal);
-        })(),
-        (async () => { this.transcription = await this.openSocket('/api/transcription', 'transcription', signal); })(),
+      // The voice socket starts the CPU container. It sends ready after
+      // checking the synthesizer and loading the call's settings.
+      [this.voice, this.transcription] = await Promise.all([
+        this.openSocket('/api/voice', 'voice', signal),
+        this.openSocket('/api/transcription', 'transcription', signal),
       ]);
       if (this.voice.readyState !== WebSocket.OPEN || this.transcription.readyState !== WebSocket.OPEN) throw new Error('音声接続が閉じられました。');
     } catch (error) { attempt.abort(); throw error; }
@@ -80,9 +78,12 @@ export class VoiceCall {
       this.sockets.add(ws);
       let opened = false;
       ws.lastMessage = Date.now();
-      const abort = () => { ws.intentional = true; ws.close(); reject(new DOMException('Aborted', 'AbortError')); };
+      const abort = () => { ws.intentional = true; reject(new DOMException('Aborted', 'AbortError')); ws.close(); };
       signal.addEventListener('abort', abort, { once: true });
-      const timeout = setTimeout(() => { ws.close(); reject(new Error('接続に時間がかかっています。もう一度お試しください。')); }, 30_000);
+      const timeout = setTimeout(() => {
+        reject(new Error('接続に時間がかかっています。もう一度お試しください。'));
+        ws.close();
+      }, kind === 'voice' ? 180_000 : 30_000);
       ws.onmessage = event => {
         ws.lastMessage = Date.now();
         if (!this.active) return;

@@ -34,6 +34,8 @@ class SettingsTests(unittest.TestCase):
         self.commits = 0
 
         async def upstream(request):
+            if request.url.path == "/health":
+                return httpx.Response(200)
             self.requests.append(request)
             if request.url.path == "/speech/voices":
                 return httpx.Response(200, json={"held": {}})
@@ -143,6 +145,8 @@ class SettingsTests(unittest.TestCase):
         registrations = []
 
         async def upstream(request):
+            if request.url.path == "/health":
+                return httpx.Response(200)
             if request.url.path == "/speech/voices":
                 registrations.append(request)
                 started.set()

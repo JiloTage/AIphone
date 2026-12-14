@@ -1,5 +1,5 @@
 {
-  "model": "irodori-tts-mf",
+  "model": "irodori-tts-v5-mf",
   "voice": "none",
   "steps": 4,
   "seed": 42,

@@ -84,6 +84,22 @@ test('warm-up checks the actual speech server and passes only internal credentia
   assert.deepEqual(await response.json(), { ready: true });
 });
 
+test('a direct voice upgrade reaches the authenticated Modal socket in one request', async () => {
+  const socket = { webSocket: {} };
+  const url = 'https://aiphone.example/api/voice';
+  const calls = [];
+  const upgrade = async (target, options) => {
+    calls.push(target.href);
+    assert.deepEqual(options.headers, { Authorization: 'Bearer test-modal-secret', Upgrade: 'websocket' });
+    return socket;
+  };
+  const headers = { Upgrade: 'websocket', Authorization: 'untrusted', Origin: 'https://aiphone.example' };
+  assert.equal(await handleRequest(new Request(url, { headers }), env, settings, upgrade), socket);
+  const foreign = new Request(url, { headers: { ...headers, Origin: 'https://elsewhere.example' } });
+  assert.equal((await handleRequest(foreign, env, settings, upgrade)).status, 403);
+  assert.deepEqual(calls, ['https://example.modal.run/ws']);
+});
+
 test('Realtime configuration selects minimal delay and client-side turn detection', () => {
   const session = transcriptionSession(settings.models, settings.transcriptionPrompt);
   assert.equal(session.type, 'session.update');
