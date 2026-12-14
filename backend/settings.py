@@ -82,6 +82,18 @@ class VoiceSettings:
         temporary.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
         temporary.replace(self.directory / "settings.json")
 
+    def prefetch(self):
+        """Warm the Volume's file cache during model loading. Calls still read a fresh snapshot."""
+        try:
+            state = self.read()
+            if state["reference_id"]:
+                path = self.recording(state, state["reference_id"])
+                path.read_bytes()
+                path.with_suffix(".voice").read_bytes()
+        except (KeyError, TypeError, OSError, ValueError):
+            # Missing derived files and original WAVs are handled on demand.
+            return
+
     def recording(self, state, reference_id):
         if not isinstance(reference_id, str) or not any(item["id"] == reference_id for item in state["references"]):
             raise ValueError("参照音声が見つかりません。設定を読み直してください。")

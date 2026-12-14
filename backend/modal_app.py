@@ -9,7 +9,7 @@ from pathlib import Path
 import modal
 
 ROOT = Path(__file__).resolve().parents[1] if modal.is_local() else Path("/app")
-SPEECH_REV = "ae05cb178c3b4a5386a1049168b34d97f5168c7f"
+SPEECH_REV = "ad31d010db9fe20d17ed63fedeae857cdb98e1d0"
 VOICE = json.loads((ROOT / "config/voice.json").read_text(encoding="utf-8"))
 APP_NAME = os.environ.get("MODAL_APP_NAME", "voice-chat-example")
 SECRET_NAME = os.environ.get("MODAL_SECRET_NAME", "voice-chat-secret-example")
@@ -66,6 +66,9 @@ class VoiceServer:
     @modal.enter()
     def start(self):
         import httpx
+        import sys
+        sys.path.insert(0, "/app")
+        from backend.settings import VoiceSettings
 
         self.voice = json.loads(Path("/app/config/voice.json").read_text(encoding="utf-8"))
         self.instructions = Path("/app/prompts/voice.txt").read_text(encoding="utf-8")
@@ -74,6 +77,7 @@ class VoiceServer:
         except OSError:
             cpuinfo = ""
         threads = cpu_threads(cpuinfo)
+        self.threads = threads
         command = ["/opt/speech/build/speech", "serve", self.voice["model"],
                    "--host", "127.0.0.1", "--port", "8080", "--device", "cpu",
                    "--threads", str(threads), "--no-warmup"]
@@ -84,6 +88,7 @@ class VoiceServer:
         # The packed kernels have their own pool. Bound ggml's OpenMP team separately.
         self.process = subprocess.Popen(command, env={**os.environ, "OMP_THREAD_LIMIT": "12"})
         deadline = time.monotonic() + 240
+        VoiceSettings("/data", self.voice, self.instructions).prefetch()
         with httpx.Client(base_url="http://127.0.0.1:8080", timeout=120) as client:
             while time.monotonic() < deadline:
                 if self.process.poll() is not None:
@@ -105,7 +110,8 @@ class VoiceServer:
 
     @modal.asgi_app()
     def web(self):
-        import sys
-        sys.path.insert(0, "/app")
+        from backend.reference import ReferenceEncoder
         from backend.server import create_app
-        return create_app(os.environ["MODAL_API_TOKEN"], self.voice, self.instructions, commit=voice_data.commit)
+        encoder = ReferenceEncoder("/opt/speech/build/speech", self.voice["model"], SPEECH_REV, self.threads)
+        return create_app(os.environ["MODAL_API_TOKEN"], self.voice, self.instructions,
+                          commit=voice_data.commit, encoder=encoder)

@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { summarize } from '../scripts/measure-voice.mjs';
+import { speechRequests, summarize } from '../scripts/measure-voice.mjs';
+
+test('a saved voice measurement inherits the reference and settings from the call', () => {
+  const [baseline] = speechRequests(false);
+  assert.equal(baseline.reference_id, '');
+  assert.equal(baseline.options.seed, 42);
+  assert.deepEqual(speechRequests(true)[0], { type: 'speak', id: '1', text: baseline.text });
+});
 
 test('a fast overall stream can still run out between sentences', () => {
   const chunks = [{ at: 300, bytes: 65_280 }, { at: 1230, bytes: 192_000 }, { at: 1650, bytes: 96_000 }];

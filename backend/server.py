@@ -3,6 +3,7 @@
 import asyncio
 import hmac
 import json
+import logging
 import uuid
 from contextlib import asynccontextmanager, suppress
 
@@ -10,6 +11,7 @@ import httpx
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response
 
+from backend.reference import prepare
 from backend.settings import MAX_RECORDING_BYTES, VoiceSettings, validate_options, validate_recording
 
 
@@ -29,7 +31,7 @@ def speech_payload(text: str, voice: dict, instructions: str, overrides=None) ->
     return {**options, "input": text.strip(), "response_format": "pcm", "stream_format": "audio"}
 
 
-def create_app(token: str, voice: dict, instructions: str, transport=None, data_dir="/data", commit=None) -> FastAPI:
+def create_app(token: str, voice: dict, instructions: str, transport=None, data_dir="/data", commit=None, encoder=None) -> FastAPI:
     if not token:
         raise ValueError("MODAL_API_TOKEN must be configured")
     synthesis_lock = asyncio.Lock()
@@ -37,8 +39,29 @@ def create_app(token: str, voice: dict, instructions: str, transport=None, data_
     settings = VoiceSettings(data_dir, voice, instructions)
     loaded_voices = set()
 
-    async def load_reference(name, recording):
-        response = await app.state.speech.post("/speech/voices", data={"name": name}, files={"file": ("reference.wav", recording, "audio/wav")})
+    async def prepare_reference(reference_id, recording):
+        path = settings.directory / f"{reference_id}.voice"
+        task = asyncio.create_task(asyncio.to_thread(prepare, encoder, path, recording))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # Do not release the settings lock while a file is still being published.
+            await task
+            raise
+
+    async def load_reference(reference_id, name, recording):
+        if encoder:
+            async with settings_lock:
+                recording, changed = await prepare_reference(reference_id, recording)
+                if changed and commit:
+                    try:
+                        await asyncio.to_thread(commit)
+                    except Exception:
+                        # The original recording is already durable. This cache is optional.
+                        logging.warning("Could not persist the prepared voice. Continuing this call.")
+        file = (("reference.gguf", recording, "application/octet-stream") if recording.startswith(b"GGUF")
+                else ("reference.wav", recording, "audio/wav"))
+        response = await app.state.speech.post("/speech/voices", data={"name": name}, files={"file": file})
         response.raise_for_status()
         loaded_voices.add(name)
 
@@ -107,10 +130,21 @@ def create_app(token: str, voice: dict, instructions: str, transport=None, data_
                         raise ValueError("参照音声は32件までです。不要な音声を削除してください。")
                     reference_id = uuid.uuid4().hex
                     settings.directory.mkdir(parents=True, exist_ok=True)
-                    (settings.directory / f"{reference_id}.wav").write_bytes(body)
+                    recording = settings.directory / f"{reference_id}.wav"
+                    recording.write_bytes(body)
+                    if encoder:
+                        try:
+                            await prepare_reference(reference_id, body)
+                        except BaseException:
+                            recording.unlink(missing_ok=True)
+                            recording.with_suffix(".voice").unlink(missing_ok=True)
+                            raise
                     state["references"].append({"id": reference_id, "name": name, "duration": duration})
                 else:
                     recording = settings.recording(state, reference_id)
+                    # Keep the recording selectable for a retry if cache cleanup fails.
+                    recording.with_suffix(".pending").unlink(missing_ok=True)
+                    recording.with_suffix(".voice").unlink(missing_ok=True)
                     state["references"] = [item for item in state["references"] if item["id"] != reference_id]
                     if state["reference_id"] == reference_id:
                         state["reference_id"] = ""
@@ -168,7 +202,7 @@ def create_app(token: str, voice: dict, instructions: str, transport=None, data_
                                 # shortcut: speech.cpp cannot unload voices; bound the cache until the container idles out.
                                 if len(loaded_voices) >= 64:
                                     raise ValueError("音声の読み込み上限です。通話を終了し、2分ほど待ってから再接続してください。")
-                                loading = asyncio.create_task(load_reference(name, item["recording"]))
+                                loading = asyncio.create_task(load_reference(item["reference_id"], name, item["recording"]))
                                 try:
                                     await asyncio.shield(loading)
                                 except asyncio.CancelledError:

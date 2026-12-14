@@ -26,13 +26,20 @@ export function summarize(sent, chunks, done, rate) {
   };
 }
 
-export async function measureVoice(origin, report = console.log) {
+export function speechRequests(saved) {
+  const overrides = saved ? {} : {
+    reference_id: '',
+    options: { steps: 4, seed: 42, speed: 1, instructions: readFileSync(new URL('../prompts/voice.txt', import.meta.url), 'utf8').trim() },
+  };
+  return sentences.map((text, index) => ({ type: 'speak', id: String(index + 1), text, ...overrides }));
+}
+
+export async function measureVoice(origin, report = console.log, saved = false) {
   const url = new URL('/api/voice', origin);
   if (url.protocol === 'https:') url.protocol = 'wss:';
   else if (url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) url.protocol = 'ws:';
   else throw Error('Use an HTTPS Worker URL or a local development server');
-  const instructions = readFileSync(new URL('../prompts/voice.txt', import.meta.url), 'utf8').trim();
-  const options = { steps: 4, seed: 42, speed: 1, instructions };
+  const requests = speechRequests(saved).map(request => JSON.stringify(request));
   const started = performance.now();
   const socket = new WebSocket(url);
   socket.binaryType = 'arraybuffer';
@@ -47,7 +54,7 @@ export async function measureVoice(origin, report = console.log) {
         deadline();
         const id = String(index + 1);
         request = { id, sent: performance.now(), chunks: [], hash: createHash('sha256') };
-        socket.send(JSON.stringify({ type: 'speak', id, text: sentences[index], reference_id: '', options }));
+        socket.send(requests[index]);
       }
       deadline();
       socket.onerror = () => reject(Error('Voice connection failed'));
@@ -88,6 +95,8 @@ export async function measureVoice(origin, report = console.log) {
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  if (!process.argv[2]) throw Error('Usage: node scripts/measure-voice.mjs <AIphone URL>');
-  await measureVoice(process.argv[2], row => console.log(JSON.stringify(row)));
+  if (!process.argv[2] || process.argv.length > 4 || (process.argv[3] && process.argv[3] !== '--saved')) {
+    throw Error('Usage: node scripts/measure-voice.mjs <AIphone URL> [--saved]');
+  }
+  await measureVoice(process.argv[2], row => console.log(JSON.stringify(row)), process.argv[3] === '--saved');
 }

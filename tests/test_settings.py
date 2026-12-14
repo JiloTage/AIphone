@@ -10,6 +10,7 @@ import httpx
 from fastapi.testclient import TestClient
 
 from backend.server import create_app, speech_payload
+from backend.reference import prepare
 from backend.settings import VoiceSettings, validate_options, validate_recording
 from test_voice import VOICE, INSTRUCTIONS, PCMStream
 
@@ -169,6 +170,110 @@ class SettingsTests(unittest.TestCase):
                 ws.receive_bytes(); ws.receive_bytes()
                 self.assertEqual(ws.receive_json()["type"], "audio.done")
             self.assertEqual(len(registrations), 1)
+
+    def test_voice_file_survives_restart_and_is_deleted_with_the_wav(self):
+        calls = []
+
+        def encode(wav):
+            calls.append(wav)
+            return b"GGUFprepared"
+
+        encode.version = b"v5"
+        files = []
+
+        async def handler(request):
+            if request.url.path == "/speech/voices":
+                files.append(request.content)
+            if request.url.path == "/v1/audio/speech":
+                return httpx.Response(200, headers={"x-sample-rate": "48000"}, stream=PCMStream())
+            return httpx.Response(200)
+
+        def instance(commit=None):
+            return TestClient(create_app("internal-secret", VOICE, INSTRUCTIONS, httpx.MockTransport(handler),
+                                         self.directory.name, commit=commit, encoder=encode))
+
+        def speak(ws):
+            ws.send_json({"type": "speak", "id": "test", "text": "こんにちは。"})
+            self.assertEqual(ws.receive_json()["type"], "audio.start")
+            ws.receive_bytes()
+            ws.receive_bytes()
+            self.assertEqual(ws.receive_json()["type"], "audio.done")
+
+        with instance() as client:
+            state = self.upload(client, "initial").json()
+            rid = state["references"][0]["id"]
+            state = client.put("/settings", headers={**AUTH, "If-Match": state["revision"]},
+                               json={"options": {}, "reference_id": rid}).json()
+            self.assertEqual(calls, [recording()])
+        cache = Path(self.directory.name) / f"{rid}.voice"
+        for i in range(4):
+            if i == 1:
+                cache.unlink()  # A legacy upload has only a WAV.
+            if i == 2:
+                cache.write_bytes(cache.read_bytes()[:-1])
+            if i == 3:
+                encode.version = b"next"
+            with instance() as client, client.websocket_connect("/ws", headers=AUTH) as ws:
+                self.assertEqual(ws.receive_json()["type"], "ready")
+                speak(ws)
+                speak(ws)
+                self.assertEqual(len(files), i + 1)
+                self.assertIn(b"GGUFprepared", files[-1])
+                self.assertNotIn(recording(), files[-1])
+                self.assertEqual(len(calls), i + 1)
+                self.assertEqual(client.get("/references/" + rid, headers=AUTH).content, recording())
+                self.assertEqual(self.state(client)["revision"], state["revision"])
+
+        def unavailable():
+            raise OSError("Volume unavailable")
+
+        cache.unlink()
+        with instance(unavailable) as client, client.websocket_connect("/ws", headers=AUTH) as ws:
+            ws.receive_json()
+            with self.assertLogs(level="WARNING"):
+                speak(ws)
+            speak(ws)
+        with instance() as client, client.websocket_connect("/ws", headers=AUTH) as ws:
+            ws.receive_json()
+            self.assertEqual(client.delete("/references/" + rid, headers={**AUTH, "If-Match": state["revision"]}).status_code, 200)
+            self.assertFalse(cache.exists())
+            speak(ws)
+            self.assertFalse(cache.exists())
+            self.assertFalse(cache.with_suffix(".wav").exists())
+
+    def test_failed_voice_cleanup_leaves_the_recording_available_for_retry(self):
+        with TestClient(self.app) as client:
+            state = self.upload(client, "initial").json()
+            rid = state["references"][0]["id"]
+            cache = Path(self.directory.name) / f"{rid}.voice"
+            cache.mkdir()  # Unlinking this path will fail.
+            url = "/references/" + rid
+            headers = {**AUTH, "If-Match": state["revision"]}
+            self.assertEqual(client.delete(url, headers=headers).status_code, 503)
+            self.assertEqual(self.state(client), state)
+            self.assertEqual(client.get(url, headers=AUTH).content, recording())
+            cache.rmdir()
+            self.assertEqual(client.delete(url, headers=headers).status_code, 200)
+
+    def test_voice_cache_rejects_changed_source_and_failed_encoder(self):
+        path = Path(self.directory.name) / "test.voice"
+        path.with_suffix(".wav").write_bytes(recording())
+
+        def encode(data):
+            return b"GGUF" + data[:44]
+
+        encode.version = b"v5"
+        self.assertTrue(prepare(encode, path, recording())[1])
+        self.assertFalse(prepare(encode, path, recording())[1])
+        self.assertTrue(prepare(encode, path, recording(1))[1])
+
+        def broken(data):
+            raise OSError("encoder failure")
+
+        broken.version = b"v6"
+        with self.assertLogs(level="WARNING"):
+            self.assertEqual(prepare(broken, path, recording()), (recording(), False))
+        self.assertFalse(path.with_suffix(".pending").exists())
 
 
 if __name__ == "__main__":
