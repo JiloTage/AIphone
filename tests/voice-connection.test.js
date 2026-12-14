@@ -54,6 +54,36 @@ test('hangup while CPU container is starting closes both sockets', async t => {
   assert.equal(fetch.mock.callCount(), 0);
 });
 
+test('audio in flight when speech is cancelled never reaches the next reply', async t => {
+  const { sockets, call } = setup(t);
+  const connecting = call.connect();
+  const [voice, transcription] = sockets;
+  voice.ready();
+  transcription.ready();
+  await connecting;
+  call.ready = true;
+  const sent = [], played = [];
+  voice.send = message => sent.push(JSON.parse(message));
+  call.callbacks.state = () => {};
+  call.audio = { play: data => played.push(data.byteLength), cancel: () => played.push('stop') };
+  const receive = data => voice.onmessage({ data });
+  const start = id => receive(JSON.stringify({ type: 'audio.start', id, sample_rate: 48000 }));
+  call.speak('こんにちは。');
+  start(sent[0].id);
+  receive(new ArrayBuffer(23040));
+  call.cancelSpeech();
+  assert.equal(sent[1].type, 'cancel');
+  call.speak('もう一度。');
+  // Two packets from the old reply arrive before the cancellation acknowledgement.
+  receive(new ArrayBuffer(42488));
+  receive(new ArrayBuffer(34312));
+  receive('{"type":"audio.cancelled"}');
+  start(sent[2].id);
+  receive(new ArrayBuffer(30720));
+  assert.deepEqual(played, [23040, 'stop', 30720]);
+  call.abort.abort();
+});
+
 test('an unavailable synthesizer cannot report a connected call', async t => {
   const { sockets, call } = setup(t);
   const connecting = call.connect();
