@@ -97,6 +97,13 @@ export function setupVoiceSettings(closeSidebar, isCalling) {
   dialog.addEventListener('close', () => { operation?.abort(); stopPreview(); for (const audio of $('reference-list').querySelectorAll('audio')) audio.pause(); });
   $('reload-settings').onclick = () => { stopPreview(); reload(); };
   form.elements.seconds.oninput = controls;
+  for (const button of form.querySelectorAll('[data-steps]')) {
+    button.onclick = () => {
+      stopPreview();
+      form.elements.steps.value = button.dataset.steps;
+      message(`生成ステップ数を${button.dataset.steps}にしました。試聴後に「設定を保存」で次の通話に反映します。`);
+    };
+  }
   form.elements.keep_tail.onchange = controls;
   $('reset-settings').onclick = () => { fill(state.defaults, ''); message('初期値に戻しました。「設定を保存」で反映されます。'); };
   form.onsubmit = event => {
@@ -143,16 +150,32 @@ export function setupVoiceSettings(closeSidebar, isCalling) {
       current.timeout = setTimeout(() => fail('音声の準備がタイムアウトしました。もう一度お試しください。'), 180_000);
       current.timer = setInterval(() => {
         if (socket.readyState === WebSocket.OPEN && Date.now() - current.lastPing > 20_000) { socket.send('{"type":"ping"}'); current.lastPing = Date.now(); }
-        if (current.done && !current.audio.playing) { stopPreview(); message('試聴が終わりました。'); }
+        if (current.done && !current.audio.playing) {
+          stopPreview();
+          message(`試聴が終わりました。生成${settings.options.steps}ステップで、合成要求から最初の音声受信まで${current.firstMs}ミリ秒（接続時間を除く）。`);
+        }
       }, 500);
       socket.onmessage = event => {
         if (preview !== current) return;
-        if (event.data instanceof ArrayBuffer) { if (current.started) current.audio.play(event.data, current.rate); return; }
+        if (event.data instanceof ArrayBuffer) {
+          if (current.started) {
+            current.firstMs ??= Math.round(performance.now() - current.sent);
+            current.audio.play(event.data, current.rate);
+          }
+          return;
+        }
         try {
           const data = JSON.parse(event.data);
-          if (data.type === 'ready') socket.send(JSON.stringify({ type: 'speak', id: current.id, text, ...settings }));
+          if (data.type === 'ready') {
+            current.sent = performance.now();
+            socket.send(JSON.stringify({ type: 'speak', id: current.id, text, ...settings }));
+          }
           else if (data.type === 'audio.start') { current.started = true; current.rate = data.sample_rate; message('試聴しています…'); }
-          else if (data.type === 'audio.done') { current.done = true; clearTimeout(current.timeout); }
+          else if (data.type === 'audio.done') {
+            if (current.firstMs == null) return fail('音声データを受信できませんでした。');
+            current.done = true;
+            clearTimeout(current.timeout);
+          }
           else if (data.type === 'error') fail(data.message || '音声を生成できませんでした。');
         } catch { fail('試聴の音声を受け取れませんでした。'); }
       };

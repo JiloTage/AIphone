@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { speechRequests, summarize } from '../scripts/measure-voice.mjs';
+import { inCallLatency, speechRequests, summarize } from '../scripts/measure-voice.mjs';
+
+test('in-call targets exclude the opener and use unrounded delivery times', () => {
+  assert.deepEqual(inCallLatency([8000, 1000, 500, 500.1, 999.9, 710]), {
+    replies: 5, under1000ms: 4, within500ms: 1, medianMs: 710, maxMs: 1000,
+  });
+  assert.equal(inCallLatency([90, 600, 800]).medianMs, 700);
+});
 
 test('a saved voice measurement inherits the reference and settings from the call', () => {
   const [baseline] = speechRequests(false);

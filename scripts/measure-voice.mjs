@@ -34,6 +34,20 @@ export function speechRequests(saved) {
   return sentences.map((text, index) => ({ type: 'speak', id: String(index + 1), text, ...overrides }));
 }
 
+// Keep transport setup and first-use registration out of the in-call distribution.
+export function inCallLatency(firstTimes) {
+  const warm = firstTimes.slice(1).sort((a, b) => a - b);
+  if (!warm.length) throw Error('No in-call measurements');
+  const mid = Math.floor(warm.length / 2);
+  return {
+    replies: warm.length,
+    under1000ms: warm.filter(ms => ms < 1000).length,
+    within500ms: warm.filter(ms => ms <= 500).length,
+    medianMs: Math.round((warm[mid] + warm.at(-mid - 1)) / 2),
+    maxMs: Math.round(warm.at(-1)),
+  };
+}
+
 export async function measureVoice(origin, report = console.log, saved = false) {
   const url = new URL('/api/voice', origin);
   if (url.protocol === 'https:') url.protocol = 'wss:';
@@ -42,10 +56,11 @@ export async function measureVoice(origin, report = console.log, saved = false) 
   const requests = speechRequests(saved).map(request => JSON.stringify(request));
   const started = performance.now();
   const socket = new WebSocket(url);
+  const firstTimes = [];
   socket.binaryType = 'arraybuffer';
   let timer, ping, request, index = 0;
   try {
-    await new Promise((resolve, reject) => {
+    return await new Promise((resolve, reject) => {
       function deadline() {
         clearTimeout(timer);
         timer = setTimeout(() => reject(Error('Voice server timed out')), 180_000);
@@ -79,9 +94,10 @@ export async function measureVoice(origin, report = console.log, saved = false) 
           if (event.type === 'audio.start') request.rate = event.sample_rate;
           else if (event.type === 'audio.done') {
             const stats = summarize(request.sent, request.chunks, at, request.rate);
+            firstTimes.push(request.chunks[0].at - request.sent);
             if (!index) stats.connectToFirstMs = Math.round(request.chunks[0].at - started);
             report({ id: request.id, ...stats, sha256: request.hash.digest('hex') });
-            if (++index === sentences.length) resolve();
+            if (++index === sentences.length) resolve(inCallLatency(firstTimes));
             else speak();
           } else throw Error('Voice request failed');
         } catch (error) { reject(error); }
@@ -98,5 +114,6 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   if (!process.argv[2] || process.argv.length > 4 || (process.argv[3] && process.argv[3] !== '--saved')) {
     throw Error('Usage: node scripts/measure-voice.mjs <AIphone URL> [--saved]');
   }
-  await measureVoice(process.argv[2], row => console.log(JSON.stringify(row)), process.argv[3] === '--saved');
+  const inCall = await measureVoice(process.argv[2], row => console.log(JSON.stringify(row)), process.argv[3] === '--saved');
+  console.log(JSON.stringify({ inCall }));
 }

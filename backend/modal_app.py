@@ -9,7 +9,7 @@ from pathlib import Path
 import modal
 
 ROOT = Path(__file__).resolve().parents[1] if modal.is_local() else Path("/app")
-SPEECH_REV = "ad31d010db9fe20d17ed63fedeae857cdb98e1d0"
+SPEECH_REV = "a5ab174e562029c270f31c24499fc0685ecf4fa0"
 VOICE = json.loads((ROOT / "config/voice.json").read_text(encoding="utf-8"))
 APP_NAME = os.environ.get("MODAL_APP_NAME", "voice-chat-example")
 SECRET_NAME = os.environ.get("MODAL_SECRET_NAME", "voice-chat-secret-example")

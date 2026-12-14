@@ -72,7 +72,16 @@
             <label class="field">声<select id="voice-reference" name="reference_id"><option value="">おまかせ（参照音声なし）</option></select><small>参照音声を選ぶと、その声を使って読み上げます。</small></label>
             <div class="settings-grid">
               <label class="field">話す速さ <span class="field-unit">speed</span><input name="speed" type="number" min="0.25" max="4" step="0.05" required><small>1が標準。0.25〜4倍。</small></label>
-              <label class="field">生成ステップ数 <span class="field-unit">steps</span><input name="steps" type="number" min="1" max="64" step="1" required><small>標準は4。増やすと生成に時間がかかります。</small></label>
+              <div class="field">
+                <label for="voice-steps">生成ステップ数 <span class="field-unit">steps</span></label>
+                <input id="voice-steps" name="steps" type="number" min="1" max="64" step="1" required>
+                <div class="step-presets" role="group" aria-label="生成ステップ数の候補">
+                  <button type="button" data-steps="1">応答優先 1</button>
+                  <button type="button" data-steps="2">2</button>
+                  <button type="button" data-steps="4">標準 4</button>
+                </div>
+                <small>少なくすると生成時間を短縮できます。声や読み方が変わるため、保存前に試聴してください。</small>
+              </div>
             </div>
             <label class="field">話し方 <span class="field-unit">instructions</span><textarea name="instructions" rows="3" maxlength="1000" placeholder="例：落ち着いて、やわらかく自然に話してください。"></textarea><small>モデルの上限は256トークンです。声質をそろえるには参照音声を選んでください。</small></label>
             <label class="field">シード <span class="field-unit">seed</span><input name="seed" type="number" min="0" max="9007199254740991" step="1" placeholder="空欄でランダム"><small>指定すると生成の揺らぎを抑えます。CPUの演算方式が変わると、同じシードでも音声が変わることがあります。空欄なら毎回ランダムです。</small></label>
