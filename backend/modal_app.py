@@ -55,7 +55,8 @@ voice_data = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True, version
 
 
 @app.cls(
-    cpu=(6, 12), memory=8192,
+    # Leave room for the AVX2 pool to burst during synthesis without reserving more CPU between turns.
+    cpu=(6, 20), memory=8192,
     min_containers=0, max_containers=1, scaledown_window=30,
     timeout=86400,
     secrets=[modal.Secret.from_name(SECRET_NAME)],
