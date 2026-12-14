@@ -65,11 +65,6 @@ voice_data = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True, version
 class VoiceServer:
     @modal.enter()
     def start(self):
-        import httpx
-        import sys
-        sys.path.insert(0, "/app")
-        from backend.settings import VoiceSettings
-
         self.voice = json.loads(Path("/app/config/voice.json").read_text(encoding="utf-8"))
         self.instructions = Path("/app/prompts/voice.txt").read_text(encoding="utf-8")
         try:
@@ -77,7 +72,6 @@ class VoiceServer:
         except OSError:
             cpuinfo = ""
         threads = cpu_threads(cpuinfo)
-        self.threads = threads
         command = ["/opt/speech/build/speech", "serve", self.voice["model"],
                    "--host", "127.0.0.1", "--port", "8080", "--device", "cpu",
                    "--threads", str(threads), "--no-warmup"]
@@ -87,8 +81,27 @@ class VoiceServer:
             command += ["--add-voice", f"reference={reference}"]
         # The packed kernels have their own pool. Bound ggml's OpenMP team separately.
         self.process = subprocess.Popen(command, env={**os.environ, "OMP_THREAD_LIMIT": "12"})
+        try:
+            self._prepare(threads)
+        except BaseException:
+            self.process.terminate()
+            raise
+
+    def _prepare(self, threads):
         deadline = time.monotonic() + 240
+        # Import FastAPI and prepare the ASGI app while speech.cpp loads the model.
+        import sys
+        sys.path.insert(0, "/app")
+        import httpx
+        from backend.settings import VoiceSettings
+
         VoiceSettings("/data", self.voice, self.instructions).prefetch()
+        from backend.reference import ReferenceEncoder
+        from backend.server import create_app
+
+        encoder = ReferenceEncoder("/opt/speech/build/speech", self.voice["model"], SPEECH_REV, threads)
+        self.api = create_app(os.environ["MODAL_API_TOKEN"], self.voice, self.instructions,
+                              commit=voice_data.commit, encoder=encoder)
         with httpx.Client(base_url="http://127.0.0.1:8080", timeout=120) as client:
             while time.monotonic() < deadline:
                 if self.process.poll() is not None:
@@ -100,7 +113,6 @@ class VoiceServer:
                     pass
                 time.sleep(0.05)
             else:
-                self.process.terminate()
                 raise RuntimeError("speech.cpp startup timed out")
 
     @modal.exit()
@@ -110,8 +122,4 @@ class VoiceServer:
 
     @modal.asgi_app()
     def web(self):
-        from backend.reference import ReferenceEncoder
-        from backend.server import create_app
-        encoder = ReferenceEncoder("/opt/speech/build/speech", self.voice["model"], SPEECH_REV, self.threads)
-        return create_app(os.environ["MODAL_API_TOKEN"], self.voice, self.instructions,
-                          commit=voice_data.commit, encoder=encoder)
+        return self.api
