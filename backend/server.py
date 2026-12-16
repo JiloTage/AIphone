@@ -1,4 +1,4 @@
-"""A call holds one Modal invocation; synthesis uses the same loaded speech.cpp process."""
+"""A call holds one Modal invocation; synthesis uses the same loaded irodori-cpu process."""
 
 import asyncio
 import hmac
@@ -44,6 +44,9 @@ def speech_payload(text: str, voice: dict, instructions: str, overrides=None) ->
     options["instructions"] = instructions.strip()
     options.update(validate_options(overrides) if overrides is not None else {})
     options = {key: value for key, value in options.items() if value is not None}
+    # PDD2 rejects explicit step counts, including two. Accept older browser settings.
+    options.pop("steps", None)
+    options.update(codec_decoder="w384-48k", sample_rate=48000)
     if "seconds" in options:
         options.pop("duration_scale", None)
     if options.get("keep_tail"):
@@ -52,7 +55,7 @@ def speech_payload(text: str, voice: dict, instructions: str, overrides=None) ->
     return {**options, "input": text.strip(), "response_format": "pcm", "stream_format": "audio"}
 
 
-def create_app(token: str, voice: dict, instructions: str, transport=None, data_dir="/data", commit=None, encoder=None) -> FastAPI:
+def create_app(token: str, voice: dict, instructions: str, transport=None, data_dir="/data", commit=None, encoder=None, voice_dir=None) -> FastAPI:
     if not token:
         raise ValueError("MODAL_API_TOKEN must be configured")
     synthesis_lock = asyncio.Lock()
@@ -80,6 +83,11 @@ def create_app(token: str, voice: dict, instructions: str, transport=None, data_
                     except Exception:
                         # The original recording is already durable. This cache is optional.
                         logging.warning("Could not persist the prepared voice. Continuing this call.")
+        if voice_dir is not None:
+            from backend.reference import publish_voice
+            await asyncio.to_thread(publish_voice, voice_dir, name, recording)
+            loaded_voices.add(name)
+            return
         file = (("reference.gguf", recording, "application/octet-stream") if recording.startswith(b"GGUF")
                 else ("reference.wav", recording, "audio/wav"))
         response = await app.state.speech.post("/speech/voices", data={"name": name}, files={"file": file})
@@ -111,7 +119,8 @@ def create_app(token: str, voice: dict, instructions: str, transport=None, data_
             await asyncio.to_thread(commit)
 
     def view(state):
-        return {**state, "defaults": settings.defaults, "model": voice["model"]}
+        options = {**state["options"], "steps": settings.defaults["steps"]}
+        return {**state, "options": options, "defaults": settings.defaults, "model": voice["model"]}
 
     @app.api_route("/settings", methods=["GET", "PUT"])
     @app.api_route("/references", methods=["POST"])
@@ -143,7 +152,9 @@ def create_app(token: str, voice: dict, instructions: str, transport=None, data_
                 if request.method == "PUT":
                     if body["reference_id"] != "":
                         settings.recording(state, body["reference_id"])
-                    state["options"] = {**settings.defaults, **body["options"]}
+                    # Preserve the previous MF step count for rollback. PDD never sends it.
+                    steps = state["options"].get("steps", settings.defaults["steps"])
+                    state["options"] = {**settings.defaults, **body["options"], "steps": steps}
                     validate_options(state["options"])
                     state["reference_id"] = body["reference_id"]
                 elif request.method == "POST":
@@ -220,7 +231,7 @@ def create_app(token: str, voice: dict, instructions: str, transport=None, data_
                         if item["reference_id"]:
                             name = f"saved_{item['reference_id']}"
                             if name not in loaded_voices:
-                                # shortcut: speech.cpp cannot unload voices; bound the cache until the container idles out.
+                                # Bound cached voice files until the container idles out.
                                 if len(loaded_voices) >= 64:
                                     raise ValueError("音声の読み込み上限です。通話を終了し、2分ほど待ってから再接続してください。")
                                 loading = asyncio.create_task(load_reference(item["reference_id"], name, item["recording"]))
@@ -228,7 +239,7 @@ def create_app(token: str, voice: dict, instructions: str, transport=None, data_
                                     await asyncio.shield(loading)
                                 except asyncio.CancelledError:
                                     # Keep the cache consistent if speech is cancelled while native registration finishes.
-                                    with suppress(httpx.HTTPError):
+                                    with suppress(httpx.HTTPError, OSError, ValueError):
                                         await loading
                                     raise
                             payload["voice"] = name
@@ -254,6 +265,11 @@ def create_app(token: str, voice: dict, instructions: str, transport=None, data_
                             first = True
                             async for data in response.aiter_bytes():
                                 data = carry + data
+                                # A single PDD chunk can be only 107 ms. On a fresh socket
+                                # the next message can arrive ~175 ms later.
+                                if first and voice_dir is not None and len(data) < opening_bytes:
+                                    carry = data
+                                    continue
                                 aligned = len(data) - len(data) % 2
                                 if aligned:
                                     if first and aligned >= 2 * opening_bytes:
@@ -263,10 +279,12 @@ def create_app(token: str, voice: dict, instructions: str, transport=None, data_
                                         await ws.send_bytes(data[:aligned])
                                     first = False
                                 carry = data[aligned:]
-                            if carry:
+                            if len(carry) % 2:
                                 raise ValueError("Truncated PCM sample")
+                            if carry:
+                                await ws.send_bytes(carry)
                             await ws.send_json({"type": "audio.done", "id": item["id"]})
-                except (httpx.HTTPError, ValueError):
+                except (httpx.HTTPError, ValueError, OSError):
                     await ws.send_json({"type": "error", "id": item["id"], "message": "音声を生成できませんでした。設定値や参照音声を確認してください。"})
                 finally:
                     queue.task_done()

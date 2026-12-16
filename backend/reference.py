@@ -65,3 +65,24 @@ def prepare(encoder, path, recording):
     finally:
         with suppress(OSError):
             temporary.unlink(missing_ok=True)
+
+
+def publish_voice(directory, name, data):
+    """Publish a per-container voice atomically, including for calls holding an older snapshot."""
+    if len(name) != 38 or not name.startswith("saved_") or not all(c in "0123456789abcdef" for c in name[6:]):
+        raise ValueError("Invalid voice name")
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=directory) as temp:
+        target = Path(temp) / "voice.gguf"
+        if data.startswith(b"GGUF"):
+            target.write_bytes(data)
+        else:
+            # A missing or failed speech.cpp cache still leaves the original WAV.
+            source = Path(temp) / "source.wav"
+            source.write_bytes(data)
+            try:
+                subprocess.run(["/opt/cpu/build/irodori-cpu", "voice", "--threads", "12", "--model", "/opt/pdd2.gguf",
+                                str(source), str(target)], check=True, timeout=90)
+            except subprocess.SubprocessError as exc:
+                raise ValueError("Voice encoding failed") from exc
+        target.replace(directory / (name + ".gguf"))

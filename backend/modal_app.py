@@ -10,14 +10,18 @@ import modal
 
 ROOT = Path(__file__).resolve().parents[1] if modal.is_local() else Path("/app")
 SPEECH_REV = "3e8468f12e8a8652ab94bc090023ebefcfb64bc0"
-VOICE = json.loads((ROOT / "config/voice.json").read_text(encoding="utf-8"))
+# Keep the encoder identity stable so existing reference caches remain valid.
+ENCODER_MODEL = "irodori-tts-v5-mf"
+CPU_REV = "22da4d90ac8ed938b1a3719993e9879544b27e5c"
+PDD_MODEL = "/opt/pdd2.gguf"
+PDD_SHA = "de80a83609274d9808ea59ddcafdf5ec6208b5e7c73aa273493a7b4250f59976"
 APP_NAME = os.environ.get("MODAL_APP_NAME", "voice-chat-example")
 SECRET_NAME = os.environ.get("MODAL_SECRET_NAME", "voice-chat-secret-example")
 VOLUME_NAME = os.environ.get("MODAL_VOLUME_NAME", "voice-chat-data-example")
 
 
 def cpu_threads(cpuinfo: str) -> int:
-    """Size the speech worker pool. speech.cpp selects the kernels independently."""
+    """Size the speech worker pool. irodori-cpu selects the kernels independently."""
     for line in cpuinfo.splitlines():
         name, _, values = line.partition(":")
         if name.strip() == "flags":
@@ -43,7 +47,22 @@ image = (
         "cmake --build /opt/speech/build --target speech-cli -j 4",
     )
     .env({"SPEECH_MODEL_DIR": "/opt/models", "SPEECH_NO_UPDATE_CHECK": "1", "SPEECH_IRODORI_CPU": "auto"})
-    .run_commands(f"/opt/speech/build/speech pull {VOICE['model']}")
+    .run_commands(f"/opt/speech/build/speech pull {ENCODER_MODEL}")
+    .run_commands(
+        f"curl -fsSL --retry 3 -o {PDD_MODEL} "
+        "https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-2step-GGUF/resolve/"
+        "e74afc94f947742e59ffbbcd85f5ce6c851b72a5/Irodori-TTS-1.3B-PDD-2step-v5-Q8_0.gguf",
+        f"echo '{PDD_SHA}  {PDD_MODEL}' | sha256sum -c -",
+        "git init -q /opt/cpu",
+        f"git -C /opt/cpu fetch --depth=1 https://github.com/nyosegawa/irodori-cpu.git {CPU_REV}",
+        "git -C /opt/cpu checkout -q FETCH_HEAD",
+    )
+    .add_local_file(ROOT / "backend/irodori.patch", "/opt/irodori.patch", copy=True)
+    .run_commands(
+        "git -C /opt/cpu apply /opt/irodori.patch",
+        "cmake -S /opt/cpu -B /opt/cpu/build -G Ninja -DCMAKE_BUILD_TYPE=Release",
+        "cmake --build /opt/cpu/build --target irodori-cpu sentences-check -j 4 && /opt/cpu/build/sentences-check",
+    )
     .env({"MODAL_APP_NAME": APP_NAME, "MODAL_SECRET_NAME": SECRET_NAME, "MODAL_VOLUME_NAME": VOLUME_NAME})
     .add_local_dir(ROOT / "backend", "/app/backend", ignore=["__pycache__", "*.pyc"])
     .add_local_dir(ROOT / "config", "/app/config")
@@ -73,9 +92,9 @@ class VoiceServer:
         except OSError:
             cpuinfo = ""
         threads = cpu_threads(cpuinfo)
-        command = ["/opt/speech/build/speech", "serve", self.voice["model"],
-                   "--host", "127.0.0.1", "--port", "8080", "--device", "cpu",
-                   "--threads", str(threads), "--no-warmup"]
+        command = ["/opt/cpu/build/irodori-cpu", "serve", PDD_MODEL,
+                   "--host", "127.0.0.1", "--port", "8080", "--precision", "int8",
+                   "--threads", str(threads)]
         reference = Path("/app/backend/voices/reference.voice.gguf")
         # shortcut: voice=none can vary between sentences; supply a reference voice to fix the speaker.
         if reference.exists():
@@ -90,7 +109,7 @@ class VoiceServer:
 
     def _prepare(self, threads):
         deadline = time.monotonic() + 240
-        # Import FastAPI and prepare the ASGI app while speech.cpp loads the model.
+        # Import FastAPI and prepare the ASGI app while irodori-cpu loads the model.
         import sys
         sys.path.insert(0, "/app")
         import httpx
@@ -100,13 +119,13 @@ class VoiceServer:
         from backend.reference import ReferenceEncoder
         from backend.server import create_app
 
-        encoder = ReferenceEncoder("/opt/speech/build/speech", self.voice["model"], SPEECH_REV, threads)
+        encoder = ReferenceEncoder("/opt/speech/build/speech", ENCODER_MODEL, SPEECH_REV, threads)
         self.api = create_app(os.environ["MODAL_API_TOKEN"], self.voice, self.instructions,
-                              commit=voice_data.commit, encoder=encoder)
+                              commit=voice_data.commit, encoder=encoder, voice_dir=Path("/tmp/aiphone-voices"))
         with httpx.Client(base_url="http://127.0.0.1:8080", timeout=120) as client:
             while time.monotonic() < deadline:
                 if self.process.poll() is not None:
-                    raise RuntimeError("speech.cpp exited during startup; inspect Modal logs")
+                    raise RuntimeError("irodori-cpu exited during startup; inspect Modal logs")
                 try:
                     if client.get("/health").is_success:
                         break
@@ -114,7 +133,7 @@ class VoiceServer:
                     pass
                 time.sleep(0.05)
             else:
-                raise RuntimeError("speech.cpp startup timed out")
+                raise RuntimeError("irodori-cpu startup timed out")
 
     @modal.exit()
     def stop(self):

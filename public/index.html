@@ -68,19 +68,14 @@
       <p id="settings-message" class="settings-message" role="status" aria-live="polite"></p>
       <form id="voice-settings-form">
         <fieldset id="settings-fields" disabled>
-          <section class="settings-section"><div class="section-heading"><span>01</span><h3>声と話し方</h3><small>Irodori-TTS v5 · Small MF</small></div>
+          <section class="settings-section"><div class="section-heading"><span>01</span><h3>声と話し方</h3><small>Irodori-TTS v5 · Small PDD2 · INT8</small></div>
             <label class="field">声<select id="voice-reference" name="reference_id"><option value="">おまかせ（参照音声なし）</option></select><small>参照音声を選ぶと、その声を使って読み上げます。</small></label>
             <div class="settings-grid">
               <label class="field">話す速さ <span class="field-unit">speed</span><input name="speed" type="number" min="0.25" max="4" step="0.05" required><small>1が標準。0.25〜4倍。</small></label>
               <div class="field">
                 <label for="voice-steps">生成ステップ数 <span class="field-unit">steps</span></label>
-                <input id="voice-steps" name="steps" type="number" min="1" max="64" step="1" required>
-                <div class="step-presets" role="group" aria-label="生成ステップ数の候補">
-                  <button type="button" data-steps="1">応答優先 1</button>
-                  <button type="button" data-steps="2">2</button>
-                  <button type="button" data-steps="4">標準 4</button>
-                </div>
-                <small>少なくすると生成時間を短縮できます。声や読み方が変わるため、保存前に試聴してください。</small>
+                <input id="voice-steps" name="steps" type="number" value="2" readonly>
+                <small>PDD2は2ステップ固定です。</small>
               </div>
             </div>
             <label class="field">話し方 <span class="field-unit">instructions</span><textarea name="instructions" rows="3" maxlength="1000" placeholder="例：落ち着いて、やわらかく自然に話してください。"></textarea><small>モデルの上限は256トークンです。声質をそろえるには参照音声を選んでください。</small></label>

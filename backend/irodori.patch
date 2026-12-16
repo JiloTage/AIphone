@@ -1,0 +1,30 @@
+--- a/tools/server.cpp
++++ b/tools/server.cpp
+@@ -265,8 +265,12 @@
+     if (voice == values.end() || !std::holds_alternative<std::string>(voice->second)) {
+         throw RequestError("invalid_argument", "Give voice none or a registered voice", "voice");
+     }
+-    const auto found = model.voices.find(std::get<std::string>(voice->second));
+-    if (found == model.voices.end()) throw RequestError("invalid_argument", "Unknown voice; choose a registered name or none", "voice");
++    const auto & name = std::get<std::string>(voice->second);
++    const auto found = model.voices.find(name);
++    // Only the local AIphone backend writes these pre-encoded voices.
++    const bool saved = name.size() == 38 && name.compare(0, 6, "saved_") == 0 &&
++                       name.find_first_not_of("0123456789abcdef", 6) == std::string::npos;
++    if (!saved && found == model.voices.end()) throw RequestError("invalid_argument", "Unknown voice; choose a registered name or none", "voice");
+     std::random_device device;
+     const uint64_t seed = ((uint64_t) device() << 32 | device()) & ((1ull << 53) - 1);
+     auto request = model.options.request(input, values, seed);
+@@ -293,7 +297,11 @@
+         }
+     };
+     try {
+-        speak_text(model.lane(turn.slot()), request, input, found->second, found->first == "none", Split::Sentences, send);
++        auto & synth = model.lane(turn.slot());
++        // Read after taking the lane. Never mutate the shared registry during synthesis.
++        Voice local;
++        if (saved) local = synth.load_voice("/tmp/aiphone-voices/" + name + ".gguf");
++        speak_text(synth, request, input, saved ? local : found->second, name == "none", Split::Refused, send);
+     } catch (const RequestError & e) {
+         if (e.option == "text") throw RequestError(e.code, e.what(), "input");
+         if (e.option == "audio") throw RequestError(e.code, e.what(), "original_audio");

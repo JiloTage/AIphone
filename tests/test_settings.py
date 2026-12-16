@@ -101,6 +101,57 @@ class SettingsTests(unittest.TestCase):
             self.assertFalse((Path(self.directory.name) / f"{reference_id}.wav").exists())
             self.assertEqual(client.get(f"/references/{reference_id}", headers=AUTH).status_code, 400)
 
+    def test_pdd2_reads_mf_settings_and_stages_voice_without_rewriting_volume(self):
+        folder = Path(self.directory.name)
+        voices = folder / "native"
+        rid = "a" * 32
+        (folder / (rid + ".wav")).write_bytes(recording())
+        state = {"options": {"steps": 4, "speed": 1.25}, "reference_id": rid,
+                 "references": [{"id": rid}], "revision": "previous"}
+        saved = folder / "settings.json"
+        saved.write_text(json.dumps(state))
+
+        def encode(data):
+            return b"GGUFprepared"
+
+        encode.version = b"v5"
+        chunks = [b"x" * 10304, b"y" * 10336, b"z" * 10304, b"t" * 1024]
+
+        class Stream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                for chunk in chunks:
+                    yield chunk
+
+        async def handler(request):
+            if request.url.path == "/health":
+                return httpx.Response(200)
+            self.assertEqual(request.url.path, "/v1/audio/speech")
+            payload = json.loads(request.content)
+            self.assertNotIn("steps", payload)
+            self.assertEqual(payload["speed"], 1.25)
+            self.assertEqual(payload["voice"], "saved_" + rid)
+            self.assertEqual((voices / ("saved_" + rid + ".gguf")).read_bytes(), b"GGUFprepared")
+            return httpx.Response(200, stream=Stream())
+
+        app = create_app("internal-secret", VOICE, INSTRUCTIONS, httpx.MockTransport(handler),
+                         folder, encoder=encode, voice_dir=voices)
+        with TestClient(app) as client, client.websocket_connect("/ws", headers=AUTH) as ws:
+            self.assertEqual(self.state(client)["options"]["steps"], 2)
+            self.assertEqual(ws.receive_json()["type"], "ready")
+            ws.send_json({"type": "speak", "id": "1", "text": "はい。わかりました。"})
+            self.assertEqual(ws.receive_json()["type"], "audio.start")
+            self.assertEqual(ws.receive_bytes(), b"".join(chunks[:3]))
+            self.assertEqual(ws.receive_bytes(), chunks[3])
+            self.assertEqual(ws.receive_json()["type"], "audio.done")
+        self.assertEqual(json.loads(saved.read_text(encoding="utf-8")), state)
+        with TestClient(app) as client:
+            updated = client.put("/settings", headers={**AUTH, "If-Match": "previous"},
+                                 json={"options": {"speed": 1.1, "steps": 2}, "reference_id": rid}).json()
+            self.assertEqual(updated["options"]["steps"], 2)
+            self.assertEqual(json.loads(saved.read_text(encoding="utf-8"))["options"]["steps"], 4)
+            client.delete("/references/" + rid, headers={**AUTH, "If-Match": updated["revision"]}).raise_for_status()
+            self.assertEqual(json.loads(saved.read_text(encoding="utf-8"))["options"]["steps"], 4)
+
     def test_saved_options_and_reference_reach_native_speech_and_are_cached(self):
         with TestClient(self.app) as client:
             state = self.upload(client, self.state(client)["revision"]).json()
@@ -121,7 +172,8 @@ class SettingsTests(unittest.TestCase):
             payload = json.loads(self.requests[1].content)
             self.assertEqual(payload["voice"], f"saved_{reference_id}")
             self.assertEqual(payload["speed"], 1.3)
-            self.assertEqual(payload["steps"], 6)
+            self.assertNotIn("steps", payload)
+            self.assertEqual(state["options"]["steps"], 2)
             self.assertEqual(payload["instructions"], "優しい声")
             self.assertEqual(json.loads(self.requests[2].content)["voice"], f"saved_{reference_id}")
 

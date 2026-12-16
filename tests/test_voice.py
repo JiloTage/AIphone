@@ -49,7 +49,9 @@ class VoiceTests(unittest.TestCase):
                 speech_payload(text, VOICE, INSTRUCTIONS)
         data = speech_payload("もしもし。", VOICE, INSTRUCTIONS)
         self.assertNotIn("model", data)
-        self.assertEqual(data["steps"], 4)
+        self.assertNotIn("steps", data)
+        self.assertEqual(data["codec_decoder"], "w384-48k")
+        self.assertEqual(data["sample_rate"], 48000)
         self.assertEqual(data["response_format"], "pcm")
         self.assertEqual(data["stream_format"], "audio")
 
@@ -73,6 +75,27 @@ class VoiceTests(unittest.TestCase):
         with TestClient(api) as client, client.websocket_connect("/ws", headers={"Authorization": "Bearer test"}) as ws:
             self.assertEqual(ws.receive_json()["type"], "error")
             self.assertEqual(ws.receive()["type"], "websocket.close")
+
+    def test_pdd_opening_short_odd_and_split_threshold(self):
+        part = b"ab" * 11520
+        for data in [b"abcd", b"abc", part, part * 2]:
+            async def handler(request):
+                if request.url.path == "/health":
+                    return httpx.Response(200)
+                return httpx.Response(200, content=data)
+
+            api = create_app("test", VOICE, INSTRUCTIONS, httpx.MockTransport(handler), voice_dir=Path("."))
+            with TestClient(api) as client, client.websocket_connect("/ws", headers={"Authorization": "Bearer test"}) as ws:
+                self.assertEqual(ws.receive_json()["type"], "ready")
+                ws.send_json({"type": "speak", "id": "1", "text": "はい。"})
+                self.assertEqual(ws.receive_json()["type"], "audio.start")
+                if len(data) % 2:
+                    self.assertEqual(ws.receive_json()["type"], "error")
+                else:
+                    self.assertEqual(ws.receive_bytes(), data[:len(part)])
+                    if len(data) > len(part):
+                        self.assertEqual(ws.receive_bytes(), part)
+                    self.assertEqual(ws.receive_json()["type"], "audio.done")
 
     def test_only_a_large_opening_is_split_and_samples_stay_aligned(self):
         for rate in (24000, 48000):
@@ -143,7 +166,8 @@ class VoiceTests(unittest.TestCase):
                 result = speak("そうなんだね。", delivery=cue)
                 self.assertEqual(result["input"], f"[{cue}]そうなんだね。")
                 self.assertEqual(result["instructions"], DELIVERY[cue]["instructions"])
-                self.assertEqual((result["speed"], result["steps"], result["seed"]), (1, 4, 42))
+                self.assertNotIn("steps", result)
+                self.assertEqual((result["speed"], result["seed"]), (1, 42))
             for bad in ("", "sobbing", "playful][sobbing", None, ["gentle"]):
                 result = speak("もしもし。", delivery=bad)
                 self.assertEqual(result["input"], "もしもし。")

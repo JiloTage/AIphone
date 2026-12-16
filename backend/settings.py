@@ -63,7 +63,7 @@ class VoiceSettings:
     def __init__(self, directory, voice, instructions):
         self.directory = Path(directory)
         self.defaults = {
-            "speed": 1, "steps": 4, "seed": None, "seconds": None,
+            "speed": 1, "steps": 2, "seed": None, "seconds": None,
             "duration_scale": 1, "instructions": instructions.strip(), "language": "auto",
             "keep_tail": False, "tail_window_size": 20, "tail_std_threshold": 0.05, "tail_mean_threshold": 0.1,
             **{k: v for k, v in voice.items() if k not in ("model", "voice")},

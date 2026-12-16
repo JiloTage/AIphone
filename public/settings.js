@@ -97,13 +97,6 @@ export function setupVoiceSettings(closeSidebar, isCalling) {
   dialog.addEventListener('close', () => { operation?.abort(); stopPreview(); for (const audio of $('reference-list').querySelectorAll('audio')) audio.pause(); });
   $('reload-settings').onclick = () => { stopPreview(); reload(); };
   form.elements.seconds.oninput = controls;
-  for (const button of form.querySelectorAll('[data-steps]')) {
-    button.onclick = () => {
-      stopPreview();
-      form.elements.steps.value = button.dataset.steps;
-      message(`生成ステップ数を${button.dataset.steps}にしました。試聴後に「設定を保存」で次の通話に反映します。`);
-    };
-  }
   form.elements.keep_tail.onchange = controls;
   $('reset-settings').onclick = () => { fill(state.defaults, ''); message('初期値に戻しました。「設定を保存」で反映されます。'); };
   form.onsubmit = event => {

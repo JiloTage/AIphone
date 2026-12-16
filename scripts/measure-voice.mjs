@@ -29,7 +29,7 @@ export function summarize(sent, chunks, done, rate) {
 export function speechRequests(saved) {
   const overrides = saved ? {} : {
     reference_id: '',
-    options: { steps: 4, seed: 42, speed: 1, instructions: readFileSync(new URL('../prompts/voice.txt', import.meta.url), 'utf8').trim() },
+    options: { steps: 2, seed: 42, speed: 1, instructions: readFileSync(new URL('../prompts/voice.txt', import.meta.url), 'utf8').trim() },
   };
   return sentences.map((text, index) => ({ type: 'speak', id: String(index + 1), text, ...overrides }));
 }
