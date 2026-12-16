@@ -20,12 +20,49 @@ DELIVERY = json.loads((Path(__file__).resolve().parents[1] / "config/delivery.js
 BRACKETS = str.maketrans("[]［］", "「」「」")
 
 
+POINTS = {f"[{name}]" for name in DELIVERY}
+SCOPES = {f"<{name}>" for name in (*DELIVERY, "whisper", "soft")}
+
+
+def inline_input(text, cues):
+    # Accept only ordered positions and known literals. Never accept replacement prose.
+    parts, stack = [], []
+    previous = 0
+    if len(cues) > 4000 - len(text):
+        return text
+    for cue in cues:
+        if not isinstance(cue, list) or len(cue) != 2:
+            return text
+        at, tag = cue
+        if type(at) is not int or not previous <= at <= len(text) or not isinstance(tag, str):
+            return text
+        if tag in SCOPES:
+            stack.append(("</" + tag[1:], at))
+        elif stack and tag == stack[-1][0] and at > stack[-1][1]:
+            stack.pop()
+        elif tag not in POINTS or at == len(text):
+            return text
+        parts.extend((text[previous:at], tag))
+        previous = at
+    result = "".join(parts) + text[previous:]
+    return text if stack or len(result) > 4000 else result
+
+
 def apply_delivery(payload, delivery, default_instructions):
-    # Never let markup in the model's prose select additional v5 controls.
-    text = re.sub(r"[<＜]/?[a-zA-Z][a-zA-Z -]*[>＞]", "", payload["input"].translate(BRACKETS))
+    # Keep paired comparisons such as a<b and c>d at the same character offsets.
+    def strip_markup(match):
+        token = match.group()
+        if re.search(r" (and|or) ", token, re.I):
+            return "＜" + token[1:-1] + "＞"
+        return ""
+
+    text = re.sub(r"[<＜]/?[a-zA-Z][a-zA-Z -]*[>＞]", strip_markup, payload["input"].translate(BRACKETS))
     if not text.strip():
         raise ValueError("Missing speech text")
     payload["input"] = text
+    if isinstance(delivery, list):
+        payload["input"] = inline_input(text, delivery)
+        return
     if not isinstance(delivery, str) or delivery not in DELIVERY:
         return
     tag = f"[{delivery}]"

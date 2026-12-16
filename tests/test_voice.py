@@ -168,6 +168,16 @@ class VoiceTests(unittest.TestCase):
                 self.assertEqual(result["instructions"], DELIVERY[cue]["instructions"])
                 self.assertNotIn("steps", result)
                 self.assertEqual((result["speed"], result["seed"]), (1, 42))
+            cues = [[0, "[cheerful]"], [4, "<whisper>"], [7, "</whisper>"], [7, "[gentle]"]]
+            result = speak("🎉ね。\n秘密。またね。", delivery=cues, options={"instructions": "低い声"})
+            self.assertEqual(result["input"], "[cheerful]🎉ね。\n<whisper>秘密。</whisper>[gentle]またね。")
+            self.assertEqual(result["instructions"], "低い声")
+            self.assertEqual(speak("あいう", delivery=[[1, "[gentle]"]])["input"], "あ[gentle]いう")
+            self.assertEqual(speak("a<b and c>dね", delivery=[[11, "[gentle]"]])["input"], "a＜b and c＞d[gentle]ね")
+            for invalid in ([[0, "<soft>"]], [[0, "<soft>"], [1, "</gentle>"]], [[0, "[foo]"]],
+                            [[2, "[gentle]"], [0, "[gentle]"]], [[-1, "[gentle]"]], [[True, "[gentle]"]],
+                            [[0, {}]], [[0, "<script>"]], [[10, "[gentle]"]]):
+                self.assertEqual(speak("大丈夫。", delivery=invalid)["input"], "大丈夫。")
             for bad in ("", "sobbing", "playful][sobbing", None, ["gentle"]):
                 result = speak("もしもし。", delivery=bad)
                 self.assertEqual(result["input"], "もしもし。")
