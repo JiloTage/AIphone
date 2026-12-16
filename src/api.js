@@ -110,7 +110,8 @@ export async function handleRequest(request, env, settings, fetcher = fetch) {
   const origin = request.headers.get('origin');
   if (origin && origin !== url.origin) return json({ error: '別のサイトからは利用できません。' }, 403);
   if (path === '/api/status' && request.method === 'GET') {
-    return json({ ...configuration(env), models: { chat: settings.models.chat.model, transcription: settings.models.transcription.model } });
+    return json({ ...configuration(env), deliveryTags: settings.deliveryTags ?? [],
+      models: { chat: settings.models.chat.model, transcription: settings.models.transcription.model } });
   }
   const settingsPath = path === '/api/voice/settings' ? '/settings'
     : path === '/api/voice/references' ? '/references'
@@ -146,10 +147,13 @@ export async function handleRequest(request, env, settings, fetcher = fetch) {
       let body;
       try { body = await readBody(request); } catch { return json({ error: '会話データが不正、または長すぎます。' }, 400); }
       if (!body || !validateMessages(body.messages)) return json({ error: '会話データが不正、または長すぎます。' }, 400);
+      const instructions = body.call === true
+        ? `${settings.systemPrompt.trim()}\n\n${settings.callInstructions}`
+        : settings.systemPrompt.trim();
       const response = await fetcher(`${OPENAI}/responses`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...settings.models.chat, instructions: settings.systemPrompt.trim(), input: body.messages.map(({ role, content }) => ({ role, content })), stream: true, store: false }),
+        body: JSON.stringify({ ...settings.models.chat, instructions, input: body.messages.map(({ role, content }) => ({ role, content })), stream: true, store: false }),
         signal: request.signal,
       });
       if (!response.ok) {

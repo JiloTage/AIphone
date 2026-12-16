@@ -5,6 +5,7 @@ import { handleRequest, validateMessages, transcriptionSession } from '../src/ap
 
 const settings = {
   models: JSON.parse(await readFile(new URL('../config/models.json', import.meta.url), 'utf8')),
+  deliveryTags: Object.keys(JSON.parse(await readFile(new URL('../config/delivery.json', import.meta.url), 'utf8'))),
   systemPrompt: await readFile(new URL('../prompts/system.txt', import.meta.url), 'utf8'),
   transcriptionPrompt: await readFile(new URL('../prompts/transcription.txt', import.meta.url), 'utf8'),
 };
@@ -16,6 +17,7 @@ test('status discloses configured flags, never credentials', async () => {
   const text = await response.text();
   assert.equal(JSON.parse(text).openai, true);
   assert.equal(JSON.parse(text).voice, true);
+  assert.deepEqual(JSON.parse(text).deliveryTags, settings.deliveryTags);
   assert.ok(!text.includes('secret'));
 });
 
@@ -57,6 +59,22 @@ test('Responses request uses exact Luna, none, separated prompt and streaming', 
   assert.equal(captured.body.store, false);
   assert.equal(captured.body.stream, true);
   assert.deepEqual(captured.body.input, input);
+});
+
+test('only calls get the server-defined delivery choices in the same chat request', async () => {
+  const messages = [{ role: 'user', content: '合格したよ！' }];
+  const callInstructions = '通話用\n[cheerful]';
+  const requests = [];
+  for (const call of [true, false, 'true']) {
+    await handleRequest(request('/api/chat', { messages, call, callInstructions: '[sobbing]' }), env,
+      { ...settings, callInstructions }, async (_, { body }) => {
+        requests.push(JSON.parse(body));
+        return new Response('');
+      });
+  }
+  const prompt = settings.systemPrompt.trim();
+  assert.deepEqual(requests.map(r => r.instructions), [prompt + '\n\n' + callInstructions, prompt, prompt]);
+  for (const r of requests) assert.deepEqual(r.input, messages);
 });
 
 test('upstream errors do not expose private response bodies', async () => {

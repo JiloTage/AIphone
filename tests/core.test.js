@@ -41,7 +41,7 @@ for (const outcome of ['connected', 'cancelled', 'failed', 'empty']) test(`call 
   }
   for (const method of ['resume', 'microphone', 'ring', 'stopRing', 'close']) t.mock.method(CallAudio.prototype, method, async () => {});
   const sent = [], history = [];
-  const call = new VoiceCall({ greeting: async () => { history.push('generate'); return outcome === 'empty' ? undefined : 'こんにちは'; }, state() {}, partial() {}, ended() {} });
+  const call = new VoiceCall({ greeting: async () => { history.push('generate'); return outcome === 'empty' ? undefined : { text: 'こんにちは', delivery: '' }; }, state() {}, partial() {}, ended() {} });
   t.mock.method(call, 'connect', async () => {
     assert.equal(sent.length, 0);
     assert.equal(history.length, 1);

@@ -4,8 +4,10 @@ import asyncio
 import hmac
 import json
 import logging
+import re
 import uuid
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
@@ -13,6 +15,25 @@ from fastapi.responses import JSONResponse, Response
 
 from backend.reference import prepare
 from backend.settings import MAX_RECORDING_BYTES, VoiceSettings, validate_options, validate_recording
+
+DELIVERY = json.loads((Path(__file__).resolve().parents[1] / "config/delivery.json").read_text(encoding="utf-8"))
+BRACKETS = str.maketrans("[]［］", "「」「」")
+
+
+def apply_delivery(payload, delivery, default_instructions):
+    # Never let markup in the model's prose select additional v5 controls.
+    text = re.sub(r"[<＜]/?[a-zA-Z][a-zA-Z -]*[>＞]", "", payload["input"].translate(BRACKETS))
+    if not text.strip():
+        raise ValueError("Missing speech text")
+    payload["input"] = text
+    if not isinstance(delivery, str) or delivery not in DELIVERY:
+        return
+    tag = f"[{delivery}]"
+    if len(tag) + len(text) > 4000:
+        return
+    payload["input"] = tag + text
+    if payload["instructions"] == default_instructions:
+        payload["instructions"] = DELIVERY[delivery]["instructions"]
 
 
 def speech_payload(text: str, voice: dict, instructions: str, overrides=None) -> dict:
@@ -277,6 +298,8 @@ def create_app(token: str, voice: dict, instructions: str, transport=None, data_
                         raise ValueError("Invalid id")
                     try:
                         payload = speech_payload(data.get("text"), voice, instructions, data.get("options", snapshot["options"]))
+                        if "delivery" in data:
+                            apply_delivery(payload, data["delivery"], settings.defaults["instructions"])
                         reference_id = data.get("reference_id", snapshot["reference_id"])
                         recording = snapshot_recording
                         if "reference_id" in data:

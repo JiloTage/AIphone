@@ -1,3 +1,17 @@
+// Only one leading cue can control a turn. Keep literal brackets (e.g. units)
+// and don't show part of a cue while it is still arriving over SSE.
+export function callReply(raw, tags = [], streaming = false) {
+  let delivery = '';
+  let text = raw.trimStart().replace(/[\[［]([^\]］\n]*)[\]］]/g, (match, name, index) => {
+    const tag = name.trim().toLowerCase();
+    if (!tags.includes(tag)) return match;
+    if (index === 0) delivery = tag;
+    return '';
+  }).replace(/[<＜]\/?[a-z][a-z -]*[>＞]/gi, '');
+  if (streaming) text = text.replace(/(?:[\[［][a-z ]*|[<＜]\/?[a-z -]*)$/i, '');
+  return { text: text.trimStart(), delivery };
+}
+
 export async function* readSSE(body) {
   const reader = body.getReader();
   const decoder = new TextDecoder();

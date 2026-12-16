@@ -1,0 +1,26 @@
+{
+  "gentle": {
+    "when": "相手をいたわるとき",
+    "instructions": "寄り添うように、やわらかく穏やかに話す。"
+  },
+  "cheerful": {
+    "when": "嬉しい知らせを一緒に喜ぶとき",
+    "instructions": "笑顔で声を弾ませて、明るく話す。"
+  },
+  "playful": {
+    "when": "冗談を交わすとき",
+    "instructions": "親しげに笑いをこらえながら、語尾を少し弾ませる。"
+  },
+  "breathy sigh": {
+    "when": "心配が解けてほっとしたとき",
+    "instructions": "安堵の息をそっと吐いて、やわらかく話す。"
+  },
+  "surprised": {
+    "when": "意外な話に驚いたとき",
+    "instructions": "最初の一言は少し声を上げて、驚きを込める。"
+  },
+  "serious": {
+    "when": "大事なことを真剣に伝えるとき",
+    "instructions": "落ち着いた低めの声で、はっきり話す。"
+  }
+}

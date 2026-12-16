@@ -7,7 +7,7 @@ from pathlib import Path
 import httpx
 from fastapi.testclient import TestClient
 
-from backend.server import create_app, speech_payload
+from backend.server import DELIVERY, create_app, speech_payload
 
 ROOT = Path(__file__).resolve().parents[1]
 VOICE = json.loads((ROOT / "config/voice.json").read_text(encoding="utf-8"))
@@ -125,6 +125,40 @@ class VoiceTests(unittest.TestCase):
             self.assertEqual(ws.receive_json()["type"], "audio.start")
             self.assertEqual(len(ws.receive_bytes() + ws.receive_bytes()), 6)
             self.assertEqual(ws.receive_json(), {"type": "audio.done", "id": "ok"})
+
+    def test_call_delivery_is_limited_to_tested_tags_and_one_turn(self):
+        allowed = {"gentle", "cheerful", "playful", "breathy sigh", "surprised", "serious"}
+        self.assertEqual(set(DELIVERY), allowed)
+        with self.client as client, client.websocket_connect("/ws", headers={"Authorization": "Bearer internal-secret"}) as ws:
+            self.assertEqual(ws.receive_json()["type"], "ready")
+
+            def speak(text, **fields):
+                ws.send_json({"type": "speak", "id": "test", "text": text, **fields})
+                self.assertEqual(ws.receive_json()["type"], "audio.start")
+                self.assertEqual(len(ws.receive_bytes() + ws.receive_bytes()), 6)
+                self.assertEqual(ws.receive_json()["type"], "audio.done")
+                return self.requests[-1]
+
+            for cue in sorted(allowed):
+                result = speak("そうなんだね。", delivery=cue)
+                self.assertEqual(result["input"], f"[{cue}]そうなんだね。")
+                self.assertEqual(result["instructions"], DELIVERY[cue]["instructions"])
+                self.assertEqual((result["speed"], result["steps"], result["seed"]), (1, 4, 42))
+            for bad in ("", "sobbing", "playful][sobbing", None, ["gentle"]):
+                result = speak("もしもし。", delivery=bad)
+                self.assertEqual(result["input"], "もしもし。")
+                self.assertEqual(result["instructions"], INSTRUCTIONS.strip())
+            result = speak("［sobbing］<whisper>テスト</whisper>", delivery="gentle", options={"instructions": "低い声"})
+            self.assertEqual(result["instructions"], "低い声")
+            self.assertEqual(result["input"].count("["), 1)
+            self.assertNotIn("<", result["input"])
+            self.assertEqual(speak("3 < 5", delivery="")["input"], "3 < 5")
+            self.assertEqual(speak("x<y", delivery="")["input"], "x<y")
+            ws.send_json({"type": "speak", "id": "empty", "text": "<stage-whisper></Whisper>", "delivery": "gentle"})
+            self.assertEqual(ws.receive_json()["type"], "error")
+            self.assertEqual(speak("大丈夫。", delivery="")["input"], "大丈夫。")
+            self.assertEqual(speak("あ" * 4000, delivery="gentle")["input"], "あ" * 4000)
+            self.assertEqual(speak("[test]試聴", options={})["input"], "[test]試聴")
 
     def test_pcm_stream_and_heartbeat(self):
         with self.client as client, client.websocket_connect("/ws", headers={"Authorization": "Bearer internal-secret"}) as ws:

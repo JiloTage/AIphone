@@ -40,9 +40,9 @@ export class VoiceCall {
         this.ready = true;
         this.clock = setInterval(() => this.tick(), 1000);
       });
-      const [, , text] = await Promise.all([this.audio.microphone(), connection, greeting]);
+      const [, , reply] = await Promise.all([this.audio.microphone(), connection, greeting]);
       if (!this.active) return;
-      if (text) this.speak(text);
+      if (reply) this.speak(reply.text, reply.delivery);
       else this.becomeReady();
     } catch (error) {
       this.stop();
@@ -221,11 +221,11 @@ export class VoiceCall {
     }
     else if (data.type === 'audio.cancelled') this.currentAudio = null;
   }
-  speak(text) {
+  speak(text, delivery = '') {
     if (!this.ready || this.voice?.readyState !== WebSocket.OPEN) return;
     const id = `${this.generation}-${crypto.randomUUID()}`;
     this.pendingAudio.add(id);
-    this.voice.send(JSON.stringify({ type: 'speak', id, text }));
+    this.voice.send(JSON.stringify({ type: 'speak', id, text, delivery }));
   }
   cancelSpeech() {
     this.generation++;

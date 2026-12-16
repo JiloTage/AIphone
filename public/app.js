@@ -1,5 +1,5 @@
 import { readSessions, writeSessions, newSession, conversationInput } from './lib/store.js';
-import { readSSE } from './lib/stream.js';
+import { callReply, readSSE } from './lib/stream.js';
 import { VoiceCall } from './lib/call.js';
 import { setupVoiceSettings } from './settings.js';
 
@@ -108,27 +108,30 @@ async function sendMessage(text, opening = false) {
   save(); render(); scrollDown();
   call?.thinking(true);
   let finished = false;
+  let raw = '';
   try {
-    const response = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messages: input }), signal: task.abort.signal });
+    const response = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messages: input, call: Boolean(task.voice) }), signal: task.abort.signal });
     if (!response.ok) throw new Error((await response.json()).error || '応答を取得できませんでした。');
     for await (const event of readSSE(response.body)) {
       if (pending !== task) break;
-      if (event.type === 'response.output_text.delta') {
-        message.content += event.delta;
+      if (event.type === 'response.output_text.delta' || event.type === 'response.refusal.delta') {
+        raw += event.delta;
+        message.content = task.voice ? callReply(raw, configured.deliveryTags, true).text : raw;
         const node = $('messages').querySelector(`[data-id="${message.id}"] .message-text`);
         if (node) node.textContent = message.content;
         scrollDown();
-      } else if (event.type === 'response.refusal.delta') {
-        message.content += event.delta;
       } else if (event.type === 'response.completed') finished = true;
       else if (event.type === 'response.failed' || event.type === 'error') throw new Error('AIの応答中にエラーが発生しました。');
       else if (event.type === 'response.incomplete') throw new Error('応答が途中で終了しました。続きはもう一度話しかけてください。');
     }
     if (pending === task) {
       if (!finished) throw new Error('応答中に接続が途切れました。');
-      if (task.voice === call) {
-        if (opening) return message.content;
-        call?.speak(message.content);
+      if (task.voice && task.voice === call) {
+        const reply = callReply(raw, configured.deliveryTags);
+        message.content = reply.text;
+        if (!message.content.trim()) throw new Error('応答の本文がありません。もう一度お話しください。');
+        if (opening) return reply;
+        call.speak(reply.text, reply.delivery);
       }
     }
   } catch (error) {
