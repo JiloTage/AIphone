@@ -54,6 +54,19 @@ test('hangup while CPU container is starting closes both sockets', async t => {
   assert.equal(fetch.mock.callCount(), 0);
 });
 
+test('speak sends unmodified model output with no separate delivery metadata', t => {
+  const { call } = setup(t);
+  const sent = [];
+  call.ready = true;
+  call.voice = { readyState: WebSocket.OPEN, send: frame => sent.push(JSON.parse(frame)) };
+  for (const text of ['  [Amazed, softly]また<Stage-Whisper>お話し</Stage-Whisper>\n ',
+    '[ささやき]🎉<free form>内緒。', '[laugh]', '[gentle] ね。', '3 < 5 [補足] x>y']) {
+    call.speak(text);
+    const frame = sent.shift();
+    assert.deepEqual(frame, { type: 'speak', id: frame.id, text });
+  }
+});
+
 test('audio in flight when speech is cancelled never reaches the next reply', async t => {
   const { sockets, call } = setup(t);
   const connecting = call.connect();

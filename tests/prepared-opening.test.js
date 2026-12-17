@@ -37,11 +37,11 @@ for (const outcome of ['audio', 'hangup', 'error']) test(`prepared opening waits
   assert.equal(call.ready, true);
   assert.equal(socket.sent.length, 0);
   if (outcome === 'hangup') call.stop();
-  finishText({ text: 'こんにちは', delivery: 'gentle' }); await starting;
+  finishText(' [Gentle, quiet] こんにちは '); await starting;
   if (outcome === 'hangup') { assert.equal(socket.sent.length, 0); return; }
   const speech = socket.sent[0];
-  assert.equal(speech.text, 'こんにちは');
-  assert.equal(speech.delivery, 'gentle');
+  assert.equal(speech.text, ' [Gentle, quiet] こんにちは ');
+  assert.ok(!('delivery' in speech));
   assert.equal(call.audio.stopRing.mock.callCount(), 0);
   if (outcome === 'error') {
     socket.onmessage({ data: JSON.stringify({ type: 'error', id: speech.id, message: 'synthesis failed' }) });

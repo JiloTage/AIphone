@@ -1,5 +1,5 @@
 import { readSessions, writeSessions, newSession, conversationInput } from './lib/store.js';
-import { callReply, readSSE } from './lib/stream.js';
+import { callTranscript, readSSE } from './lib/stream.js';
 import { VoiceCall } from './lib/call.js';
 import { setupVoiceSettings } from './settings.js';
 
@@ -116,7 +116,7 @@ async function sendMessage(text, opening = false) {
       if (pending !== task) break;
       if (event.type === 'response.output_text.delta' || event.type === 'response.refusal.delta') {
         raw += event.delta;
-        message.content = task.voice ? callReply(raw, configured.deliveryTags, true).text : raw;
+        message.content = task.voice ? callTranscript(raw, true) : raw;
         const node = $('messages').querySelector(`[data-id="${message.id}"] .message-text`);
         if (node) node.textContent = message.content;
         scrollDown();
@@ -127,11 +127,12 @@ async function sendMessage(text, opening = false) {
     if (pending === task) {
       if (!finished) throw new Error('応答中に接続が途切れました。');
       if (task.voice && task.voice === call) {
-        const reply = callReply(raw, configured.deliveryTags);
-        message.content = reply.text;
-        if (!message.content.trim()) throw new Error('応答の本文がありません。もう一度お話しください。');
-        if (opening) return reply;
-        call.speak(reply.text, reply.delivery);
+        message.content = callTranscript(raw);
+        if (!raw.trim()) throw new Error('応答の本文がありません。もう一度お話しください。');
+        // An audio-only cue has no transcript to display or save.
+        if (!message.content && current.messages.at(-1) === message) current.messages.pop();
+        if (opening) return raw;
+        call.speak(raw);
       }
     }
   } catch (error) {

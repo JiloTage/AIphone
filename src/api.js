@@ -110,7 +110,7 @@ export async function handleRequest(request, env, settings, fetcher = fetch) {
   const origin = request.headers.get('origin');
   if (origin && origin !== url.origin) return json({ error: '別のサイトからは利用できません。' }, 403);
   if (path === '/api/status' && request.method === 'GET') {
-    return json({ ...configuration(env), deliveryTags: settings.deliveryTags ?? [],
+    return json({ ...configuration(env),
       models: { chat: settings.models.chat.model, transcription: settings.models.transcription.model } });
   }
   const settingsPath = path === '/api/voice/settings' ? '/settings'

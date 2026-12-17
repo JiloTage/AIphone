@@ -7,7 +7,7 @@ from pathlib import Path
 import httpx
 from fastapi.testclient import TestClient
 
-from backend.server import DELIVERY, create_app, speech_payload
+from backend.server import create_app, speech_payload
 
 ROOT = Path(__file__).resolve().parents[1]
 VOICE = json.loads((ROOT / "config/voice.json").read_text(encoding="utf-8"))
@@ -149,9 +149,7 @@ class VoiceTests(unittest.TestCase):
             self.assertEqual(len(ws.receive_bytes() + ws.receive_bytes()), 6)
             self.assertEqual(ws.receive_json(), {"type": "audio.done", "id": "ok"})
 
-    def test_call_delivery_is_limited_to_tested_tags_and_one_turn(self):
-        allowed = {"gentle", "cheerful", "playful", "breathy sigh", "surprised", "serious"}
-        self.assertEqual(set(DELIVERY), allowed)
+    def test_call_forwards_raw_speech_and_preserves_voice_instructions(self):
         with self.client as client, client.websocket_connect("/ws", headers={"Authorization": "Bearer internal-secret"}) as ws:
             self.assertEqual(ws.receive_json()["type"], "ready")
 
@@ -162,37 +160,21 @@ class VoiceTests(unittest.TestCase):
                 self.assertEqual(ws.receive_json()["type"], "audio.done")
                 return self.requests[-1]
 
-            for cue in sorted(allowed):
-                result = speak("そうなんだね。", delivery=cue)
-                self.assertEqual(result["input"], f"[{cue}]そうなんだね。")
-                self.assertEqual(result["instructions"], DELIVERY[cue]["instructions"])
-                self.assertNotIn("steps", result)
-                self.assertEqual((result["speed"], result["seed"]), (1, 42))
-            cues = [[0, "[cheerful]"], [4, "<whisper>"], [7, "</whisper>"], [7, "[gentle]"]]
-            result = speak("🎉ね。\n秘密。またね。", delivery=cues, options={"instructions": "低い声"})
-            self.assertEqual(result["input"], "[cheerful]🎉ね。\n<whisper>秘密。</whisper>[gentle]またね。")
-            self.assertEqual(result["instructions"], "低い声")
-            self.assertEqual(speak("あいう", delivery=[[1, "[gentle]"]])["input"], "あ[gentle]いう")
-            self.assertEqual(speak("a<b and c>dね", delivery=[[11, "[gentle]"]])["input"], "a＜b and c＞d[gentle]ね")
-            for invalid in ([[0, "<soft>"]], [[0, "<soft>"], [1, "</gentle>"]], [[0, "[foo]"]],
-                            [[2, "[gentle]"], [0, "[gentle]"]], [[-1, "[gentle]"]], [[True, "[gentle]"]],
-                            [[0, {}]], [[0, "<script>"]], [[10, "[gentle]"]]):
-                self.assertEqual(speak("大丈夫。", delivery=invalid)["input"], "大丈夫。")
-            for bad in ("", "sobbing", "playful][sobbing", None, ["gentle"]):
-                result = speak("もしもし。", delivery=bad)
-                self.assertEqual(result["input"], "もしもし。")
+            for raw in ("こんにちは", "[gentle]こんにちは", "[Cheerful]  あ！\n[breathy sigh] ほっ。",
+                        "  [Amazed, softly]また<Stage-Whisper>お話し</Stage-Whisper>\n ",
+                        "［笑い］🎉<a><b>はい</b></a><soft>   </soft>", "3 < 5 [補足] x>y",
+                        "[unfinished", "<tiny voice>このまま", "[quiet laugh]", "あ" * 4000):
+                result = speak(raw)
+                self.assertEqual(result["input"], raw)
                 self.assertEqual(result["instructions"], INSTRUCTIONS.strip())
-            result = speak("［sobbing］<whisper>テスト</whisper>", delivery="gentle", options={"instructions": "低い声"})
-            self.assertEqual(result["instructions"], "低い声")
-            self.assertEqual(result["input"].count("["), 1)
-            self.assertNotIn("<", result["input"])
-            self.assertEqual(speak("3 < 5", delivery="")["input"], "3 < 5")
-            self.assertEqual(speak("x<y", delivery="")["input"], "x<y")
-            ws.send_json({"type": "speak", "id": "empty", "text": "<stage-whisper></Whisper>", "delivery": "gentle"})
-            self.assertEqual(ws.receive_json()["type"], "error")
-            self.assertEqual(speak("大丈夫。", delivery="")["input"], "大丈夫。")
-            self.assertEqual(speak("あ" * 4000, delivery="gentle")["input"], "あ" * 4000)
-            self.assertEqual(speak("[test]試聴", options={})["input"], "[test]試聴")
+                self.assertNotIn("steps", result)
+                result = speak(raw, options={"instructions": " 低い声 "})
+                self.assertEqual(result["instructions"], " 低い声 ")
+                self.assertEqual(result["input"], raw)
+            for legacy in ("gentle", [[0, "[gentle]"]]):
+                result = speak("[surprised]えっ", delivery=legacy)
+                self.assertEqual(result["input"], "[surprised]えっ")
+                self.assertEqual(result["instructions"], INSTRUCTIONS.strip())
 
     def test_pcm_stream_and_heartbeat(self):
         with self.client as client, client.websocket_connect("/ws", headers={"Authorization": "Bearer internal-secret"}) as ws:
